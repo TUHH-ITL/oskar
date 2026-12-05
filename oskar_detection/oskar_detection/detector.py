@@ -9,6 +9,8 @@ A model file (models/*.yaml) names what the model detects and how to load it:
     source_roots:                   # source trees the query-based models import
       mask2former: ~/.../Mask2Former
       maskdino: ~/.../MaskDINO
+    min_size_test: 1440             # optional: override the config's test resize,
+    max_size_test: 2560             #   for a camera whose objects are smaller than in training
 
 The confidence threshold is not in the file. It is an operating point of the
 pipeline using the model, tuned against that pipeline's output, so the caller
@@ -33,6 +35,8 @@ class ModelSpec:
     weights: Path
     config: Path
     source_roots: dict = field(default_factory=dict)
+    min_size_test: int = None
+    max_size_test: int = None
 
 
 def resolve_model(name_or_path):
@@ -59,7 +63,8 @@ def load_spec(name_or_path):
     config = (Path(data["config"]).expanduser() if data.get("config")
               else weights.parent / "detectron2_config.yaml")
     roots = {k: Path(v).expanduser() for k, v in (data.get("source_roots") or {}).items()}
-    return ModelSpec(str(data["class_label"]), architecture, weights, config, roots)
+    sizes = {k: int(data[k]) for k in ("min_size_test", "max_size_test") if data.get(k)}
+    return ModelSpec(str(data["class_label"]), architecture, weights, config, roots, **sizes)
 
 
 class Detector:
@@ -130,6 +135,11 @@ def load_detector(name_or_path, confidence_threshold, device="cuda", max_detecti
     cfg.merge_from_file(str(spec.config))
     cfg.MODEL.WEIGHTS = str(spec.weights)
     cfg.MODEL.ROI_HEADS.SCORE_THRESH_TEST = confidence_threshold
+    # Both bounds: the default MAX_SIZE_TEST silently caps an enlarged MIN.
+    if spec.min_size_test:
+        cfg.INPUT.MIN_SIZE_TEST = spec.min_size_test
+    if spec.max_size_test:
+        cfg.INPUT.MAX_SIZE_TEST = spec.max_size_test
     if max_detections is not None:
         # A tree face can carry more objects than Detectron2's default 100, and
         # the ones it drops are not the weakest but whatever falls off the list.

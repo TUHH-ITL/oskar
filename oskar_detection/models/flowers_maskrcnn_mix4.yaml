@@ -1,0 +1,8 @@
+# Mask R-CNN (R50-FPN) trained on synthetic_flowers' procedural and artist
+# renders, the generator the v2 Isaac orchards come from. Synthetic only.
+# Sim wrist flowers are small, so the 1280x720 image is enlarged 2x.
+class_label: flower
+architecture: maskrcnn
+weights: ~/oskar/synthetic_apple_flowers/results/mix4/train/model_final.pth
+min_size_test: 1440
+max_size_test: 2560
