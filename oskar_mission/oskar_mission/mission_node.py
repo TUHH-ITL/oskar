@@ -22,11 +22,14 @@ from rclpy.signals import SignalHandlerOptions
 import tf2_ros
 import yaml
 from ament_index_python import get_package_share_directory
+from builtin_interfaces.msg import Duration as DurationMsg
+from control_msgs.action import FollowJointTrajectory
 from geometry_msgs.msg import Twist
 from rclpy.action import ActionClient
 from rclpy.node import Node
 from rclpy.qos import QoSProfile, ReliabilityPolicy
 from std_msgs.msg import Int32, String
+from trajectory_msgs.msg import JointTrajectoryPoint
 
 from oskar_msgs.action import PlanRemovalSequence, RemoveTargets
 from oskar_msgs.msg import ThinningCandidates, PerTreeLandmarks, MissionStatus, ScanRequest
@@ -34,10 +37,13 @@ from oskar_msgs.srv import DecideThinning
 from oskar_removal.conversions import candidates_from_landmarks
 
 MODE_CRAB = 2
+ARM_JOINTS = ("shoulder_pan_joint", "shoulder_lift_joint", "elbow_joint",
+              "wrist_1_joint", "wrist_2_joint", "wrist_3_joint")
 
 
 class State(Enum):
     WAIT_FOR_POSE = "wait_for_pose"
+    PARK = "park"
     DRIVE = "drive"
     SCAN = "scan"
     WAIT_FOR_MAP = "wait_for_map"
@@ -110,6 +116,17 @@ class MissionNode(Node):
         self.decision_client = self.create_client(DecideThinning, "/decide_thinning")
         self.sequence_client = ActionClient(self, PlanRemovalSequence, "/plan_removal_sequence")
         self.remove_client = ActionClient(self, RemoveTargets, "/remove_targets")
+        # Before each drive the arm folds over the chassis, out of the tree it
+        # just worked in; left in the canopy it holds the base back on branch
+        # colliders. Needs the trajectory controller, so thinning mode only.
+        self.declare_parameter("park_joints", [0.0])
+        self.declare_parameter("park_duration_s", 8.0)
+        self.declare_parameter("park_trajectory_action",
+                               "/ur_manipulator_controller/follow_joint_trajectory")
+        park = [float(v) for v in self.get_parameter("park_joints").value]
+        self.park_joints = park if self.thin and len(park) == len(ARM_JOINTS) else None
+        self.park_client = ActionClient(
+            self, FollowJointTrajectory, self.get_parameter("park_trajectory_action").value)
         self.create_timer(1.0 / self.get_parameter("control_rate_hz").value, self._tick)
         self.get_logger().info(f"mission: thin trees {self.queue}")
 
@@ -257,7 +274,7 @@ class MissionNode(Node):
 
     def _send(self, client, goal, on_result):
         if not client.wait_for_server(timeout_sec=5.0):
-            self.get_logger().error("removal action server unavailable")
+            self.get_logger().error(f"action server {client._action_name} unavailable")
             on_result(None)
             return
 
@@ -284,9 +301,35 @@ class MissionNode(Node):
         trunk = self.trees[self.current]
         target = np.array([trunk[0] - self.along_row_offset, trunk[1] - self.base_gap])
         self.legs = [np.array([None, target[1]]), target]
+        if self.park_joints is not None:
+            self._park()
+            return
+        self._start_drive()
+
+    def _start_drive(self):
+        target = self.legs[-1]
         self.state = State.DRIVE
         self.get_logger().info(
             f"tree {self.current}: driving to ({target[0]:.2f}, {target[1]:.2f})")
+
+    def _park(self):
+        self.state = State.PARK
+        goal = FollowJointTrajectory.Goal()
+        goal.trajectory.joint_names = list(ARM_JOINTS)
+        point = JointTrajectoryPoint()
+        point.positions = self.park_joints
+        t = float(self.get_parameter("park_duration_s").value)
+        point.time_from_start = DurationMsg(sec=int(t), nanosec=int((t % 1.0) * 1e9))
+        goal.trajectory.points.append(point)
+        self.get_logger().info(f"tree {self.current}: parking the arm")
+
+        def done(result):
+            if result is None or result.error_code != FollowJointTrajectory.Result.SUCCESSFUL:
+                code = None if result is None else result.error_code
+                self.get_logger().warn(f"arm did not reach the park pose (error {code}); driving anyway")
+            self._start_drive()
+
+        self._send(self.park_client, goal, done)
 
     def _tick(self):
         pose = self._pose()
@@ -300,7 +343,7 @@ class MissionNode(Node):
             return
         if self.state is State.DRIVE:
             self._drive(pose)
-        elif self.state in (State.SCAN, State.WAIT_FOR_MAP, State.THIN):
+        elif self.state in (State.PARK, State.SCAN, State.WAIT_FOR_MAP, State.THIN):
             self._publish_status(done=False)
 
     def _drive(self, pose):

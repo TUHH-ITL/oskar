@@ -30,4 +30,8 @@ mission_node:
     max_kept_per_tree: 20
     approach_standoff_m: 0.10
     max_rounds: 4
+    # SRDF "home": upper arm up, forearm folded back over the chassis, nothing
+    # on the tree side beyond the mount. Folded to before every drive.
+    park_joints: [0.0, 0.0, 1.5708, 0.0, 0.0, 0.0]
+    park_duration_s: 8.0
     dry_run: false
