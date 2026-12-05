@@ -63,8 +63,11 @@ def generate_launch_description():
     params = str(Path(get_package_share_directory("oskar_online_perception"))
                  / "config/perception_sim.yaml")
     capture = LaunchConfiguration("capture")
+    # Layered over params: per-scene values such as tree_map_file and
+    # ground_truth_file. Defaults to params itself, which changes nothing.
+    orchard = LaunchConfiguration("orchard_params")
 
-    common = dict(package="oskar_online_perception", parameters=[params], output="screen")
+    common = dict(package="oskar_online_perception", parameters=[params, orchard], output="screen")
     interpreter = node_interpreter()
     if interpreter:
         common["prefix"] = interpreter
@@ -87,6 +90,8 @@ def generate_launch_description():
                               description="split name for capture mode"),
         DeclareLaunchArgument("capture_stride", default_value="3",
                               description="keep every Nth synchronised frame"),
+        DeclareLaunchArgument("orchard_params", default_value=params,
+                              description="parameter file for another orchard scene"),
 
         # Isaac's transform publisher names its root frame "world".
         Node(package="tf2_ros", executable="static_transform_publisher", name="map_to_world",
@@ -110,7 +115,8 @@ def generate_launch_description():
              **({"prefix": interpreter} if interpreter else {})),
         Node(executable="scan_controller_node", name="scan_controller_node",
              package="oskar_online_perception", output="screen",
-             parameters=[params, {"command_mode": LaunchConfiguration("scan_command_mode")}],
+             parameters=[params, orchard,
+                         {"command_mode": LaunchConfiguration("scan_command_mode")}],
              **({"prefix": interpreter} if interpreter else {})),
         Node(package="rviz2", executable="rviz2", name="rviz2",
              condition=IfCondition(LaunchConfiguration("rviz")),

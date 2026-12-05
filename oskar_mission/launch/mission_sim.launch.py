@@ -22,6 +22,7 @@ def share(package, *parts):
 
 def launch_setup(context):
     thin = context.launch_configurations["thin"] == "true"
+    orchard = context.launch_configurations["orchard_params"]
     actions = [
         IncludeLaunchDescription(
             PythonLaunchDescriptionSource(
@@ -29,9 +30,11 @@ def launch_setup(context):
             launch_arguments={
                 "scan_command_mode": "trajectory" if thin else "joint_commands",
                 "rviz": context.launch_configurations["rviz"],
+                **({"orchard_params": orchard} if orchard else {}),
             }.items()),
         Node(package="oskar_mission", executable="mission_node", name="mission_node",
              parameters=[share("oskar_mission", "config", "mission_sim.yaml"),
+                         *([orchard] if orchard else []),
                          {"thin_trees": thin}],
              output="screen"),
     ]
@@ -58,5 +61,8 @@ def generate_launch_description():
         DeclareLaunchArgument("local_scene", default_value="false",
                               description="rebuild a target-carved octomap before each approach"),
         DeclareLaunchArgument("rviz", default_value="false"),
+        DeclareLaunchArgument("orchard_params", default_value="",
+                              description="parameter file for another orchard scene, "
+                                          "layered over the sim configs (/** wildcard)"),
         OpaqueFunction(function=launch_setup),
     ])
