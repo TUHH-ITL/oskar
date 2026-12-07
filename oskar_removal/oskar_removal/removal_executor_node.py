@@ -15,6 +15,7 @@ from rclpy.callback_groups import ReentrantCallbackGroup
 from rclpy.executors import MultiThreadedExecutor
 from rclpy.node import Node
 from std_msgs.msg import Bool
+from moveit_msgs.msg import MoveItErrorCodes
 from std_srvs.srv import Trigger
 
 from oskar_msgs.action import ExecuteApproach, RemoveTargets
@@ -24,9 +25,10 @@ from oskar_removal.conversions import pose_from, position_of, quaternion_of, sta
 
 
 class StepFailed(Exception):
-    def __init__(self, reason, message):
+    def __init__(self, reason, message, stop=False):
         super().__init__(message)
         self.reason = reason
+        self.stop = stop
 
 
 APPROACH_FAILURES = {
@@ -35,6 +37,12 @@ APPROACH_FAILURES = {
     ExecuteApproach.Result.ERROR_CARTESIAN_INCOMPLETE: RemovalResult.FAILURE_COLLISION,
     ExecuteApproach.Result.ERROR_CANCELLED: RemovalResult.FAILURE_ABORTED,
 }
+
+
+# The arm's current state is unusable, e.g. in self-collision or a hair past a
+# joint limit after tracking error. Every plan from it fails the same way.
+START_STATE_FAILURES = (MoveItErrorCodes.START_STATE_IN_COLLISION,
+                        MoveItErrorCodes.START_STATE_INVALID)
 
 
 class RemovalExecutorNode(Node):
@@ -99,6 +107,7 @@ class RemovalExecutorNode(Node):
             started = self.get_clock().now()
             outcome = RemovalResult()
             outcome.candidate_id = target.candidate.id
+            stop = False
             try:
                 self._remove_one(goal_handle, goal, target, feedback)
                 outcome.success = True
@@ -109,8 +118,14 @@ class RemovalExecutorNode(Node):
                 outcome.failure_reason = failure.reason
                 outcome.message = str(failure)
                 self.get_logger().warn(f"candidate {target.candidate.id}: {failure}")
+                stop = failure.stop
             outcome.duration = (self.get_clock().now() - started).to_msg()
             result.results.append(outcome)
+            if stop:
+                self.get_logger().warn(
+                    f"the arm's start state is unusable; stopping with {len(targets) - index - 1} "
+                    "targets left, for the caller to recover the arm")
+                break
             if not outcome.success and goal.stop_on_failure:
                 break
 
@@ -168,6 +183,8 @@ class RemovalExecutorNode(Node):
         if response is None:
             raise StepFailed(RemovalResult.FAILURE_ABORTED, "motion cancelled or timed out")
         if not response.success:
+            if response.moveit_error_code in START_STATE_FAILURES:
+                raise StepFailed(RemovalResult.FAILURE_ABORTED, response.message, stop=True)
             if retract_to is not None:
                 # A partial linear approach leaves the tool in the canopy.
                 self._move(retract_to, ExecuteApproach.Goal.MOTION_LINEAR, goal_handle,
