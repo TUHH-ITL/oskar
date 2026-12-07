@@ -28,17 +28,23 @@ from geometry_msgs.msg import Twist
 from rclpy.action import ActionClient
 from rclpy.node import Node
 from rclpy.qos import QoSProfile, ReliabilityPolicy
+from sensor_msgs.msg import JointState
 from std_msgs.msg import Int32, String
 from trajectory_msgs.msg import JointTrajectoryPoint
 
 from oskar_msgs.action import PlanRemovalSequence, RemoveTargets
-from oskar_msgs.msg import ThinningCandidates, PerTreeLandmarks, MissionStatus, ScanRequest
+from oskar_msgs.msg import (MissionStatus, PerTreeLandmarks, RemovalResult, ScanRequest,
+                             ThinningCandidates)
 from oskar_msgs.srv import DecideThinning
 from oskar_removal.conversions import candidates_from_landmarks
 
 MODE_CRAB = 2
 ARM_JOINTS = ("shoulder_pan_joint", "shoulder_lift_joint", "elbow_joint",
               "wrist_1_joint", "wrist_2_joint", "wrist_3_joint")
+# UR20 joints with a +-2 pi range: each has two angles for the same pose.
+WRAPPING_JOINTS = {"shoulder_pan_joint", "shoulder_lift_joint",
+                   "wrist_1_joint", "wrist_2_joint", "wrist_3_joint"}
+WRAP_LIMIT = 2 * np.pi - 0.05
 
 
 class State(Enum):
@@ -121,12 +127,16 @@ class MissionNode(Node):
         # colliders. Needs the trajectory controller, so thinning mode only.
         self.declare_parameter("park_joints", [0.0])
         self.declare_parameter("park_duration_s", 8.0)
+        # Isaac's arm settles up to 0.07 rad short of its command.
+        self.declare_parameter("park_tolerance_rad", 0.15)
         self.declare_parameter("park_trajectory_action",
                                "/ur_manipulator_controller/follow_joint_trajectory")
         park = [float(v) for v in self.get_parameter("park_joints").value]
         self.park_joints = park if self.thin and len(park) == len(ARM_JOINTS) else None
         self.park_client = ActionClient(
             self, FollowJointTrajectory, self.get_parameter("park_trajectory_action").value)
+        self.arm_positions = {}
+        self.create_subscription(JointState, "/joint_states", self._joint_state_callback, 10)
         self.create_timer(1.0 / self.get_parameter("control_rate_hz").value, self._tick)
         self.get_logger().info(f"mission: thin trees {self.queue}")
 
@@ -267,9 +277,23 @@ class MissionNode(Node):
             self.get_logger().error(f"tree {self.current}: removal did not run")
             self._finish_tree()
             return
+        stopped = False
         for r in result.results:
-            (self.removed_ids if r.success else self.keep_ids).add(r.candidate_id)
+            if r.success:
+                self.removed_ids.add(r.candidate_id)
+            elif r.failure_reason == RemovalResult.FAILURE_ABORTED:
+                # Not the object's fault: it stays a candidate for the next round.
+                stopped = True
+            else:
+                self.keep_ids.add(r.candidate_id)
         self.counts[self.current] = len(self.candidates.candidates) - len(self.removed_ids)
+        if stopped and self.park_joints is not None:
+            self._park(self._resume_thinning)
+            return
+        self._plan_round()
+
+    def _resume_thinning(self):
+        self.state = State.THIN
         self._plan_round()
 
     def _send(self, client, goal, on_result):
@@ -302,7 +326,7 @@ class MissionNode(Node):
         target = np.array([trunk[0] - self.along_row_offset, trunk[1] - self.base_gap])
         self.legs = [np.array([None, target[1]]), target]
         if self.park_joints is not None:
-            self._park()
+            self._park(self._start_drive)
             return
         self._start_drive()
 
@@ -312,12 +336,35 @@ class MissionNode(Node):
         self.get_logger().info(
             f"tree {self.current}: driving to ({target[0]:.2f}, {target[1]:.2f})")
 
-    def _park(self):
+    def _joint_state_callback(self, msg):
+        for name, position in zip(msg.name, msg.position):
+            if name in ARM_JOINTS:
+                self.arm_positions[name] = position
+
+    def _park_target(self):
+        """The park angles, each shifted by 2 pi where that is nearer the arm.
+
+        A full turn of the shoulder sweeps the arm through the vehicle and the
+        tree, and Isaac's arm jams on the way.
+        """
+        target = []
+        for name, park in zip(ARM_JOINTS, self.park_joints):
+            now = self.arm_positions.get(name)
+            if now is not None and name in WRAPPING_JOINTS:
+                # Clipped a little inside the limit: 0.05 rad off the park pose
+                # is harmless, and MoveIt refuses to plan from past a limit.
+                options = [float(np.clip(park + k * 2 * np.pi, -WRAP_LIMIT, WRAP_LIMIT))
+                           for k in (-1, 0, 1)]
+                park = min(options, key=lambda a: abs(a - now))
+            target.append(float(park))
+        return target
+
+    def _park(self, then):
         self.state = State.PARK
         goal = FollowJointTrajectory.Goal()
         goal.trajectory.joint_names = list(ARM_JOINTS)
         point = JointTrajectoryPoint()
-        point.positions = self.park_joints
+        point.positions = self._park_target()
         t = float(self.get_parameter("park_duration_s").value)
         point.time_from_start = DurationMsg(sec=int(t), nanosec=int((t % 1.0) * 1e9))
         goal.trajectory.points.append(point)
@@ -326,8 +373,23 @@ class MissionNode(Node):
         def done(result):
             if result is None or result.error_code != FollowJointTrajectory.Result.SUCCESSFUL:
                 code = None if result is None else result.error_code
-                self.get_logger().warn(f"arm did not reach the park pose (error {code}); driving anyway")
-            self._start_drive()
+                self.get_logger().warn(f"park trajectory failed (error {code})")
+            # The controller does not check positions, so its success says little.
+            tolerance = float(self.get_parameter("park_tolerance_rad").value)
+            off = {name: round(self.arm_positions[name] - want, 2)
+                   for name, want in zip(ARM_JOINTS, point.positions)
+                   if name in self.arm_positions
+                   and abs(self.arm_positions[name] - want) > tolerance}
+            if len(self.arm_positions) < len(ARM_JOINTS):
+                self.get_logger().warn("no arm joint states; cannot check the park pose")
+            elif off:
+                self._stop()
+                self.state = State.DONE
+                self.get_logger().error(
+                    f"tree {self.current}: arm is not parked, off by {off} rad; "
+                    "stopping the mission rather than moving with it")
+                return
+            then()
 
         self._send(self.park_client, goal, done)
 
