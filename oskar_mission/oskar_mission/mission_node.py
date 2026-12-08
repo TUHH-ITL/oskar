@@ -45,6 +45,8 @@ ARM_JOINTS = ("shoulder_pan_joint", "shoulder_lift_joint", "elbow_joint",
 WRAPPING_JOINTS = {"shoulder_pan_joint", "shoulder_lift_joint",
                    "wrist_1_joint", "wrist_2_joint", "wrist_3_joint"}
 WRAP_LIMIT = 2 * np.pi - 0.05
+PARK_RETRIES = 12
+PARK_RETRY_S = 5.0
 
 
 class State(Enum):
@@ -359,7 +361,7 @@ class MissionNode(Node):
             target.append(float(park))
         return target
 
-    def _park(self, then):
+    def _park(self, then, attempt=0):
         self.state = State.PARK
         goal = FollowJointTrajectory.Goal()
         goal.trajectory.joint_names = list(ARM_JOINTS)
@@ -371,6 +373,17 @@ class MissionNode(Node):
         self.get_logger().info(f"tree {self.current}: parking the arm")
 
         def done(result):
+            if result is None and attempt < PARK_RETRIES:
+                # Rejected or no server: at startup the spawner may not have
+                # activated the controller yet.
+                self.get_logger().warn("park goal not accepted; retrying in "
+                                       f"{PARK_RETRY_S:.0f} s")
+
+                def retry():
+                    timer.cancel()
+                    self._park(then, attempt + 1)
+                timer = self.create_timer(PARK_RETRY_S, retry)
+                return
             if result is None or result.error_code != FollowJointTrajectory.Result.SUCCESSFUL:
                 code = None if result is None else result.error_code
                 self.get_logger().warn(f"park trajectory failed (error {code})")
