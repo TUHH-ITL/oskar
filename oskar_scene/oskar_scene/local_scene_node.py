@@ -11,7 +11,7 @@ import rclpy
 from geometry_msgs.msg import PointStamped
 from moveit_msgs.msg import PlanningSceneComponents
 from moveit_msgs.srv import GetPlanningScene
-from oskar_msgs.msg import ThinningCandidate
+from oskar_msgs.msg import PerTreeLandmarks, ThinningCandidate
 from rclpy.duration import Duration
 from rclpy.callback_groups import ReentrantCallbackGroup
 from rclpy.executors import MultiThreadedExecutor
@@ -25,7 +25,7 @@ from tf2_ros import Buffer, TransformException, TransformListener
 from tf2_sensor_msgs.tf2_sensor_msgs import transform_points as transform_cloud_points
 
 from oskar_scene.filters import (
-    carve_corridor, carve_target, clip_range, crop_roi, voxel_downsample)
+    carve_corridor, carve_spheres, carve_target, clip_range, crop_roi, voxel_downsample)
 from oskar_scene.point_cloud import cloud_to_points, points_to_cloud
 
 
@@ -42,6 +42,13 @@ class LocalSceneNode(Node):
         # blossom. Length 0 carves the sphere only.
         self.declare_parameter('corridor_length', 0.0)
         self.declare_parameter('corridor_radius', 0.05)
+        # How far the corridor reaches past the target, for the fingertips.
+        self.declare_parameter('corridor_behind', 0.0)
+        # Mapped objects are soft and not obstacles; 0 keeps them in the scene.
+        self.declare_parameter('known_object_radius', 0.0)
+        self.declare_parameter('known_objects_topic', '/orchard/landmark_map')
+        # With a wood-only cloud, no points near the target means no obstacles.
+        self.declare_parameter('allow_empty_scene', False)
         self.declare_parameter('voxel_leaf_size', 0.01)
         self.declare_parameter('min_range', 0.30)
         self.declare_parameter('max_range', 2.50)
@@ -58,6 +65,7 @@ class LocalSceneNode(Node):
         self._arrival_views = []
         self._snapshot = None
         self._target = None
+        self._known = (None, np.zeros((0, 3)))
         self._capture_active = False
         self._snapshot_armed = False
         self._ready = False
@@ -74,6 +82,10 @@ class LocalSceneNode(Node):
         self.create_subscription(
             ThinningCandidate, 'target', self._on_target, 10,
             callback_group=self._callbacks)
+        if float(self.get_parameter('known_object_radius').value) > 0.0:
+            self.create_subscription(
+                PerTreeLandmarks, self.get_parameter('known_objects_topic').value,
+                self._on_known_objects, 2, callback_group=self._callbacks)
         self.create_service(
             Trigger, 'begin_arrival_capture', self._begin_capture,
             callback_group=self._callbacks)
@@ -99,6 +111,15 @@ class LocalSceneNode(Node):
                 if len(self._arrival_views) == self._view_limit():
                     self._capture_active = False
                 self._publish_status()
+
+    def _on_known_objects(self, msg):
+        frame = None
+        centers = []
+        for tree in msg.per_tree_landmarks:
+            frame = frame or tree.frame_id or tree.header.frame_id or msg.header.frame_id
+            centers += [(lm.position.x, lm.position.y, lm.position.z) for lm in tree.landmarks]
+        with self._lock:
+            self._known = (frame, np.array(centers, dtype=np.float64).reshape(-1, 3))
 
     def _on_target(self, target):
         with self._lock:
@@ -164,7 +185,14 @@ class LocalSceneNode(Node):
             transformed_views = [self._filter_view(cloud, target_point, target) for cloud in views]
             transformed_views = [view for view in transformed_views if len(view[0])]
             if not transformed_views:
-                raise ValueError('all points were removed by the scene filters')
+                if not self.get_parameter('allow_empty_scene').value:
+                    raise ValueError('all points were removed by the scene filters')
+                if not self._call_empty(self._clear_octomap):
+                    raise RuntimeError('MoveIt /clear_octomap is unavailable')
+                self._set_ready(True)
+                response.success = True
+                response.message = 'no obstacle points; octomap left empty'
+                return response
             if not self._call_empty(self._clear_octomap):
                 raise RuntimeError('MoveIt /clear_octomap is unavailable')
             if not self._wait_for_updater():
@@ -199,7 +227,9 @@ class LocalSceneNode(Node):
         transformed = carve_corridor(
             transformed, target_point, self._target_axis(target),
             float(self.get_parameter('corridor_length').value),
-            float(self.get_parameter('corridor_radius').value))
+            float(self.get_parameter('corridor_radius').value),
+            float(self.get_parameter('corridor_behind').value))
+        transformed = self._carve_known(transformed, cloud.header.stamp)
         transformed = voxel_downsample(transformed, self.get_parameter('voxel_leaf_size').value)
         # MoveIt needs the original sensor frame/stamp to ray-trace free space correctly.
         inverse = self._tf_buffer.lookup_transform(
@@ -208,6 +238,22 @@ class LocalSceneNode(Node):
             timeout=Duration(seconds=self._tf_timeout()))
         restored = transform_cloud_points(transformed, inverse.transform)
         return restored, cloud.header.frame_id, cloud.header.stamp
+
+    def _carve_known(self, points, stamp):
+        radius = float(self.get_parameter('known_object_radius').value)
+        with self._lock:
+            frame, centers = self._known
+        if radius <= 0.0 or frame is None or not len(centers):
+            return points
+        try:
+            transform = self._tf_buffer.lookup_transform(
+                self._planning_frame(), frame, Time.from_msg(stamp),
+                timeout=Duration(seconds=self._tf_timeout()))
+        except TransformException as error:
+            self.get_logger().warn(f'mapped objects stay in the scene: {error}',
+                                   throttle_duration_sec=10.0)
+            return points
+        return carve_spheres(points, transform_cloud_points(centers, transform.transform), radius)
 
     def _target_point(self, target):
         pose = target.pose

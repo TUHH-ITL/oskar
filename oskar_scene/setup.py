@@ -24,6 +24,7 @@ setup(
         'console_scripts': [
             'local_scene_node = oskar_scene.local_scene_node:main',
             'depth_cloud_node = oskar_scene.depth_cloud_node:main',
+            'sim_wood_mask_node = oskar_scene.sim_wood_mask_node:main',
         ],
     },
 )

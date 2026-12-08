@@ -49,6 +49,7 @@ def launch_setup(context):
                 launch_arguments={
                     "hardware": "isaac",
                     "local_scene": context.launch_configurations["local_scene"],
+                    "wood_only": context.launch_configurations["wood_only"],
                 }.items()),
         ]
     return actions
@@ -60,6 +61,9 @@ def generate_launch_description():
                               description="decide and remove after each scan"),
         DeclareLaunchArgument("local_scene", default_value="false",
                               description="rebuild a target-carved octomap before each approach"),
+        DeclareLaunchArgument("wood_only", default_value="false",
+                              description="with local_scene: only trunk and branches "
+                                          "go into the octomap"),
         DeclareLaunchArgument("rviz", default_value="false"),
         DeclareLaunchArgument("orchard_params", default_value="",
                               description="parameter file for another orchard scene, "

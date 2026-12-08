@@ -54,8 +54,12 @@ def carve_corridor(
     axis: np.ndarray,
     length: float,
     radius: float,
+    behind: float = 0.0,
 ) -> np.ndarray:
-    """Remove points inside the cylinder from *start* along *axis* for *length*."""
+    """Remove points inside the cylinder from *start* along *axis* for *length*.
+
+    *behind* extends the cylinder that far past *start*, against the axis.
+    """
     points = _points(points)
     axis = np.asarray(axis, dtype=np.float64).reshape(3)
     norm = np.linalg.norm(axis)
@@ -65,8 +69,19 @@ def carve_corridor(
     relative = points - np.asarray(start, dtype=np.float64).reshape(3)
     along = relative @ axis
     across = np.linalg.norm(relative - np.outer(along, axis), axis=1)
-    inside = (along >= 0.0) & (along <= length) & (across <= radius)
+    inside = (along >= -max(0.0, float(behind))) & (along <= length) & (across <= radius)
     return points[~inside]
+
+
+def carve_spheres(points: np.ndarray, centers: np.ndarray, radius: float) -> np.ndarray:
+    """Remove points within *radius* of any of *centers*."""
+    points = _points(points)
+    centers = np.asarray(centers, dtype=np.float64).reshape(-1, 3)
+    if radius <= 0.0 or not len(centers) or not len(points):
+        return points
+    from scipy.spatial import cKDTree
+    distances, _ = cKDTree(centers).query(points, distance_upper_bound=radius)
+    return points[distances > radius]
 
 
 def depth_to_points(

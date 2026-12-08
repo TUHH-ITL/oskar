@@ -47,6 +47,10 @@ tool_node:
     # half width with margin.
     corridor_length: 0.15
     corridor_radius: 0.08
+    # The fingertips reach past the target.
+    corridor_behind: 0.05
+    # Mapped flowers are soft; a flower's radius plus margin.
+    known_object_radius: 0.04
     voxel_leaf_size: 0.01
     min_range: 0.15
     max_range: 2.5

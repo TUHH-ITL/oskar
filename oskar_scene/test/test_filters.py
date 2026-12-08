@@ -2,6 +2,8 @@ import numpy as np
 import pytest
 
 from oskar_scene.filters import (
+    carve_corridor,
+    carve_spheres,
     carve_target,
     clip_range,
     crop_roi,
@@ -99,3 +101,18 @@ def test_depth_back_projection_matches_the_pinhole_model():
     assert len(points) == 22
     np.testing.assert_allclose(points[-1], [(5 - 3) * 2 / 100, (3 - 2) * 2 / 100, 2.0])
     assert len(depth_to_points(depth, 100.0, 100.0, 3.0, 2.0, stride=2)) == 5
+
+
+def test_corridor_reaches_behind_start_only_when_asked():
+    points = np.array([[0.0, 0.0, -0.03], [0.0, 0.0, 0.05], [0.0, 0.0, -0.08]])
+    kept = carve_corridor(points, [0.0, 0.0, 0.0], [0.0, 0.0, 1.0], 0.1, 0.02)
+    np.testing.assert_allclose(kept, [[0.0, 0.0, -0.03], [0.0, 0.0, -0.08]])
+    kept = carve_corridor(points, [0.0, 0.0, 0.0], [0.0, 0.0, 1.0], 0.1, 0.02, behind=0.05)
+    np.testing.assert_allclose(kept, [[0.0, 0.0, -0.08]])
+
+
+def test_carve_spheres_removes_points_near_any_center():
+    points = np.array([[0.0, 0.0, 0.0], [0.5, 0.0, 0.0], [1.0, 0.0, 0.0], [0.52, 0.0, 0.0]])
+    kept = carve_spheres(points, [[0.0, 0.0, 0.01], [0.5, 0.0, 0.0]], 0.03)
+    np.testing.assert_allclose(kept, [[1.0, 0.0, 0.0]])
+    np.testing.assert_allclose(carve_spheres(points, np.zeros((0, 3)), 0.03), points)

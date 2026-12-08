@@ -3,6 +3,10 @@
 The simulated wrist camera publishes depth and camera_info but no cloud; the
 real ZED publishes a registered cloud, which goes through oskar_sensing instead.
 Publishes only while someone listens, at most max_rate_hz.
+
+With mask_topic set, only pixels where the mask (mono8, same stamp as the depth)
+is non-zero become points, e.g. wood only; a depth frame without its mask is
+dropped rather than published unfiltered.
 """
 
 from __future__ import annotations
@@ -27,10 +31,13 @@ class DepthCloudNode(Node):
         self.declare_parameter('stride', 4)
         self.declare_parameter('max_range', 2.5)
         self.declare_parameter('max_rate_hz', 5.0)
+        self.declare_parameter('mask_topic', '')
 
         self._bridge = CvBridge()
         self._info = None
         self._last = None
+        self._masks = {}
+        self._pending = {}
         qos = QoSProfile(depth=2, reliability=ReliabilityPolicy.RELIABLE)
         self._pub = self.create_publisher(
             PointCloud2, self.get_parameter('cloud_topic').value, qos)
@@ -38,9 +45,26 @@ class DepthCloudNode(Node):
             CameraInfo, self.get_parameter('camera_info_topic').value, self._on_info, qos)
         self.create_subscription(
             Image, self.get_parameter('depth_topic').value, self._on_depth, qos)
+        self._use_mask = bool(self.get_parameter('mask_topic').value)
+        if self._use_mask:
+            self.create_subscription(
+                Image, self.get_parameter('mask_topic').value, self._on_mask, qos)
 
     def _on_info(self, msg):
         self._info = msg
+
+    @staticmethod
+    def _key(msg):
+        return (msg.header.stamp.sec, msg.header.stamp.nanosec)
+
+    def _on_mask(self, msg):
+        key = self._key(msg)
+        if key in self._pending:
+            self._publish(self._pending.pop(key), msg)
+            return
+        self._masks[key] = msg
+        while len(self._masks) > 10:
+            self._masks.pop(next(iter(self._masks)))
 
     def _on_depth(self, msg):
         if self._info is None or not self._pub.get_subscription_count():
@@ -50,9 +74,28 @@ class DepthCloudNode(Node):
         if self._last is not None and (now - self._last).nanoseconds * 1e-9 < period:
             return
         self._last = now
+        if not self._use_mask:
+            self._publish(msg, None)
+            return
+        mask = self._masks.pop(self._key(msg), None)
+        if mask is not None:
+            self._publish(msg, mask)
+            return
+        self._pending[self._key(msg)] = msg
+        while len(self._pending) > 10:
+            self._pending.pop(next(iter(self._pending)))
+
+    def _publish(self, msg, mask):
         depth = self._bridge.imgmsg_to_cv2(msg, desired_encoding='passthrough')
         if msg.encoding == '16UC1':
             depth = depth.astype(np.float64) / 1000.0
+        if mask is not None:
+            keep = self._bridge.imgmsg_to_cv2(mask, desired_encoding='mono8') > 0
+            if keep.shape != depth.shape:
+                self.get_logger().warn(f'mask {keep.shape} does not match depth {depth.shape}',
+                                       throttle_duration_sec=10.0)
+                return
+            depth = np.where(keep, depth, np.nan)
         k = self._info.k
         points = depth_to_points(depth, k[0], k[4], k[2], k[5],
                                  int(self.get_parameter('stride').value))

@@ -32,6 +32,7 @@ def launch_setup(context):
         raise RuntimeError(f"hardware must be isaac or mock, not {hardware}")
     sim_time = hardware == "isaac"
     local_scene = context.launch_configurations["local_scene"] == "true"
+    wood_only = context.launch_configurations["wood_only"] == "true"
 
     moveit_share = Path(get_package_share_directory("tipard_ur20_moveit_config"))
     share = Path(get_package_share_directory("oskar_removal"))
@@ -103,10 +104,19 @@ def launch_setup(context):
     if local_scene:
         nodes += [
             Node(package="oskar_scene", executable="local_scene_node", name="local_scene_node",
-                 namespace="scene", parameters=[params, time], output="screen"),
+                 namespace="scene",
+                 parameters=[params, time, {"allow_empty_scene": wood_only}], output="screen"),
             Node(package="oskar_scene", executable="depth_cloud_node", name="depth_cloud_node",
-                 namespace="scene", parameters=[params, time], output="screen"),
+                 namespace="scene",
+                 parameters=[params, time,
+                             {"mask_topic": "/wrist_cam/left/wood_mask" if wood_only else ""}],
+                 output="screen"),
         ]
+        if wood_only:
+            # Ground truth from Isaac's labels; the real robot gets this from a model.
+            nodes.append(Node(package="oskar_scene", executable="sim_wood_mask_node",
+                              name="sim_wood_mask_node", namespace="scene",
+                              parameters=[time], output="screen"))
     if context.launch_configurations["rviz"] == "true":
         nodes.append(Node(
             package="rviz2", executable="rviz2",
@@ -124,6 +134,9 @@ def generate_launch_description():
                               description="isaac or mock"),
         DeclareLaunchArgument("local_scene", default_value="false",
                               description="rebuild a target-carved octomap before each approach"),
+        DeclareLaunchArgument("wood_only", default_value="false",
+                              description="with local_scene: only trunk and branch pixels "
+                                          "go into the octomap"),
         DeclareLaunchArgument("rviz", default_value="false"),
         OpaqueFunction(function=launch_setup),
     ])
