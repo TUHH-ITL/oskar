@@ -86,6 +86,12 @@ def launch_setup(context):
              name="removal_executor_node",
              parameters=[params, time, {"use_local_scene": local_scene}], output="screen"),
     ]
+    if sim_time:
+        # Isaac leaves out links merged by fixed joints; fill those from rsp.
+        nodes.append(Node(package="oskar_removal", executable="static_tf_fill_node",
+                          name="static_tf_fill_node", parameters=[time],
+                          remappings=[("~/static_in", "tf_static_unused")],
+                          output="screen"))
     if hardware == "mock":
         nodes += [
             Node(package="tf2_ros", executable="static_transform_publisher",

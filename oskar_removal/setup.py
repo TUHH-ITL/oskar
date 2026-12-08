@@ -26,6 +26,7 @@ setup(
         'console_scripts': [
             'removal_planner_node = oskar_removal.removal_planner_node:main',
             'removal_executor_node = oskar_removal.removal_executor_node:main',
+            'static_tf_fill_node = oskar_removal.static_tf_fill_node:main',
         ],
     },
 )
