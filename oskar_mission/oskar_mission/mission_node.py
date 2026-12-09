@@ -370,7 +370,10 @@ class MissionNode(Node):
         t = float(self.get_parameter("park_duration_s").value)
         point.time_from_start = DurationMsg(sec=int(t), nanosec=int((t % 1.0) * 1e9))
         goal.trajectory.points.append(point)
-        self.get_logger().info(f"tree {self.current}: parking the arm")
+        pose = self._pose()
+        where = "" if pose is None else (
+            f", base at ({pose[0][0]:.3f}, {pose[0][1]:.3f}), yaw {np.degrees(pose[1]):.1f} deg")
+        self.get_logger().info(f"tree {self.current}: parking the arm{where}")
 
         def done(result):
             if result is None and attempt < PARK_RETRIES:
