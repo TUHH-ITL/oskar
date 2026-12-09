@@ -79,7 +79,10 @@ def launch_setup(context):
         Node(package="moveit_ros_move_group", executable="move_group",
              parameters=[moveit_config.to_dict(), time,
                          {"publish_robot_description_semantic": True,
-                          "octomap_frame": "world", "octomap_resolution": 0.02}],
+                          "octomap_frame": "world", "octomap_resolution": 0.02,
+                          # The controller's goal_time (controller_constraints.yaml)
+                          # may run past the trajectory's end; give it room.
+                          "trajectory_execution.allowed_goal_duration_margin": 3.0}],
              output="screen"),
         Node(package="oskar_hardware", executable="tool_node", name="tool_node",
              parameters=[params, time], output="screen"),

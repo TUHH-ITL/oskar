@@ -15,7 +15,7 @@ removal_planner_node:
 removal_executor_node:
   ros__parameters:
     scene_namespace: /scene
-    scene_capture_timeout_s: 10.0
+    scene_capture_timeout_s: 20.0  # wood_mask_node (model) is slower than the labels
     step_timeout_s: 90.0
 
 execute_approach_node:
