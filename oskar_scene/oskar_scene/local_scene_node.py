@@ -204,7 +204,9 @@ class LocalSceneNode(Node):
                 raise RuntimeError('MoveIt octomap is empty or not ready')
             self._set_ready(True)
             response.success = True
-            response.message = f'published {len(transformed_views)} filtered views'
+            counts = [len(points) for points, _, _ in transformed_views]
+            response.message = f'published {len(transformed_views)} filtered views, points {counts}'
+            self.get_logger().info(response.message)
         except (RuntimeError, TransformException, ValueError) as error:
             self.get_logger().error(str(error))
             self._set_ready(False)
