@@ -3,8 +3,9 @@
 
 Motion goes through ExecuteApproach and the tool through SetToolState, so this
 node holds no robot specifics. With use_local_scene, the collision octomap is
-rebuilt around each target at the stand-off, with the target and its approach
-corridor carved out, before the linear approach.
+rebuilt around each target, with the target and its approach corridor carved
+out: from where the arm is before the stand-off is planned, and again at the
+stand-off before the linear approach.
 """
 
 import time
@@ -56,6 +57,8 @@ class RemovalExecutorNode(Node):
         # this far along its axis, and try again before giving up on the arm.
         self.declare_parameter("back_out_m", 0.10)
         self.declare_parameter("back_out_min_fraction", 0.1)
+        # Plan the stand-off against this target's scene, not the last one's.
+        self.declare_parameter("scene_before_standoff", True)
         self._last_standoff = None
 
         self._callbacks = ReentrantCallbackGroup()
@@ -158,9 +161,17 @@ class RemovalExecutorNode(Node):
         contact = stamped(pose_from(position_of(target.candidate.pose.pose),
                                     quaternion_of(approach.pose)), approach.header)
 
+        rescan = None
+        if (self.get_parameter("use_local_scene").value
+                and self.get_parameter("scene_before_standoff").value):
+            def rescan():
+                self._status(goal_handle, feedback, "building scene for the stand-off")
+                self._prepare_scene(target.candidate)
+            rescan()
+
         self._status(goal_handle, feedback, "moving to stand-off")
         self._move(approach, ExecuteApproach.Goal.MOTION_PLAN, goal_handle,
-                   RemovalResult.FAILURE_PLANNING, back_out=True)
+                   RemovalResult.FAILURE_PLANNING, back_out=True, after_back_out=rescan)
         self._last_standoff = approach
 
         if self.get_parameter("use_local_scene").value:
@@ -189,7 +200,7 @@ class RemovalExecutorNode(Node):
                    RemovalResult.FAILURE_PLANNING)
 
     def _move(self, pose, motion, goal_handle, failure, retract_to=None, back_out=False,
-              minimum_fraction=0.0):
+              minimum_fraction=0.0, after_back_out=None):
         request = ExecuteApproach.Goal()
         request.target_pose = pose
         request.approach_distance = 0.0
@@ -201,6 +212,8 @@ class RemovalExecutorNode(Node):
         if not response.success:
             if response.moveit_error_code in START_STATE_FAILURES:
                 if back_out and self._back_out(goal_handle, "start state in collision"):
+                    if after_back_out is not None:
+                        after_back_out()
                     return self._move(pose, motion, goal_handle, failure, retract_to)
                 raise StepFailed(RemovalResult.FAILURE_ABORTED, response.message, stop=True)
             if retract_to is not None:
@@ -285,6 +298,14 @@ class RemovalExecutorNode(Node):
         if not self._arrival_ready:
             raise StepFailed(RemovalResult.FAILURE_PLANNING, "local scene capture timed out")
         self._trigger(self._scene_build, timeout)
+
+    def _prepare_scene(self, candidate):
+        """Build the target's scene from the current view; on failure plan without one."""
+        try:
+            self._build_scene(candidate)
+        except StepFailed as failure:
+            self.get_logger().warn(f"no scene before the stand-off ({failure}); clearing it")
+            self._trigger(self._scene_clear, self.get_parameter("scene_capture_timeout_s").value)
 
     def _trigger(self, client, timeout):
         if not client.wait_for_service(timeout_sec=timeout):
