@@ -527,7 +527,18 @@ class ExecuteApproachNode(Node):
             reason = f'reachable, but in collision: {self._contacts(solutions[0])}'
         else:
             reason = 'reachable and collision-free; the planner gave up'
-        self.get_logger().warn(f'stand-off goal: {reason}')
+        self.get_logger().warn(f'stand-off goal: {reason}; {self._base_pose()}')
+
+    def _base_pose(self):
+        # A base pushed by the arm puts later goals out of reach.
+        try:
+            t = self._tf_buffer.lookup_transform('map', self._parameter('planning_frame'), Time())
+        except TransformException as error:
+            return f'base pose unknown ({error})'
+        q = t.transform.rotation
+        yaw = math.degrees(math.atan2(2 * (q.w * q.z + q.x * q.y), 1 - 2 * (q.y ** 2 + q.z ** 2)))
+        p = t.transform.translation
+        return f'base at ({p.x:.3f}, {p.y:.3f}), yaw {yaw:.1f} deg'
 
     def _contacts(self, robot_state=None):
         """Colliding body pairs for robot_state (the current state if None)."""
