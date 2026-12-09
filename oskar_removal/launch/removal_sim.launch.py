@@ -14,6 +14,7 @@ virtual joint, which becomes floating. A planar joint drops the base's height
 the octomap and the goals are expressed in.
 """
 
+import os
 from pathlib import Path
 
 import xacro
@@ -121,9 +122,12 @@ def launch_setup(context):
                               name="sim_wood_mask_node", namespace="scene",
                               parameters=[time], output="screen"))
         elif wood_only:
-            # The segmentation model the real robot uses.
+            # The segmentation model the real robot uses. torch lives in the
+            # active virtualenv, which the node's /usr/bin/python3 shebang skips.
+            venv = os.environ.get("VIRTUAL_ENV")
             nodes.append(Node(package="oskar_scene", executable="wood_mask_node",
                               name="wood_mask_node", namespace="scene",
+                              prefix=f"{venv}/bin/python3" if venv else None,
                               parameters=[time], output="screen"))
     if context.launch_configurations["rviz"] == "true":
         nodes.append(Node(
