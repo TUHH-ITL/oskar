@@ -1,10 +1,16 @@
-# Loaded after tipard_ur20_moveit_config's ros2_controllers.yaml. goal_time bounds
-# the wait for Isaac's arm to report below stopped_velocity_tolerance. Position
-# stays unchecked: Isaac's arm settles up to 0.07 rad short of its command
-# (measured), so a position tolerance would abort healthy moves. Occasional
-# approach stalls persisted with this in place, so they have another cause.
+# Loaded after tipard_ur20_moveit_config's ros2_controllers.yaml. Isaac's arm
+# trails its command by about 0.15 s (0.045 rad at the end of a 0.3 rad/s move)
+# and settles within 0.004 rad 1 s later, under the scene's gains and 10x stiffer
+# ones alike. The goal tolerance makes a move end only once the arm is there, so
+# the next plan starts from the pose the last one ended at.
 ur_manipulator_controller:
   ros__parameters:
     constraints:
       goal_time: 2.0
       stopped_velocity_tolerance: 0.05
+      shoulder_pan_joint: {goal: 0.02}
+      shoulder_lift_joint: {goal: 0.02}
+      elbow_joint: {goal: 0.02}
+      wrist_1_joint: {goal: 0.02}
+      wrist_2_joint: {goal: 0.02}
+      wrist_3_joint: {goal: 0.02}
