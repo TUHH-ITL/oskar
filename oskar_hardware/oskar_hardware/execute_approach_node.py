@@ -288,7 +288,8 @@ class ExecuteApproachNode(Node):
         if response.error_code.val != MoveItErrorCodes.SUCCESS:
             return self._moveit_failure(
                 goal_handle, result, response.error_code, 'linear planning failed')
-        minimum_fraction = self._parameter('minimum_cartesian_fraction')
+        minimum_fraction = goal_handle.request.minimum_fraction or self._parameter(
+            'minimum_cartesian_fraction')
         if response.fraction < minimum_fraction:
             return self._abort(
                 goal_handle,
@@ -296,6 +297,9 @@ class ExecuteApproachNode(Node):
                 ExecuteApproach.Result.ERROR_CARTESIAN_INCOMPLETE,
                 f'linear path fraction {response.fraction:.3f} '
                 f'is below required {minimum_fraction:.3f}')
+        if response.fraction < 1.0:
+            self.get_logger().warn(
+                f'executing a partial linear path, fraction {response.fraction:.3f}')
         execute_goal = ExecuteTrajectory.Goal()
         execute_goal.trajectory = response.solution
         self._feedback(

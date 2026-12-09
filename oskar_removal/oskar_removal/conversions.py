@@ -62,3 +62,12 @@ def position_of(pose):
 def quaternion_of(pose):
     o = pose.orientation
     return np.array([o.x, o.y, o.z, o.w])
+
+
+def backed_off(pose_stamped, distance):
+    """The same tool pose moved `distance` back along its own -Z, out of the canopy."""
+    q = pose_stamped.pose.orientation
+    x, y, z, w = q.x, q.y, q.z, q.w
+    tool_z = np.array([2 * (x * z + w * y), 2 * (y * z - w * x), 1 - 2 * (x * x + y * y)])
+    position = position_of(pose_stamped.pose) - tool_z * float(distance)
+    return stamped(pose_from(position, quaternion_of(pose_stamped.pose)), pose_stamped.header)

@@ -21,7 +21,7 @@ from std_srvs.srv import Trigger
 from oskar_msgs.action import ExecuteApproach, RemoveTargets
 from oskar_msgs.msg import ThinningCandidate, RemovalResult
 from oskar_msgs.srv import SetToolState
-from oskar_removal.conversions import pose_from, position_of, quaternion_of, stamped
+from oskar_removal.conversions import backed_off, pose_from, position_of, quaternion_of, stamped
 
 
 class StepFailed(Exception):
@@ -52,6 +52,11 @@ class RemovalExecutorNode(Node):
         self.declare_parameter("scene_namespace", "/scene")
         self.declare_parameter("scene_capture_timeout_s", 10.0)
         self.declare_parameter("step_timeout_s", 90.0)
+        # On an unusable start state: clear the local scene, back the tool out
+        # this far along its axis, and try again before giving up on the arm.
+        self.declare_parameter("back_out_m", 0.10)
+        self.declare_parameter("back_out_min_fraction", 0.1)
+        self._last_standoff = None
 
         self._callbacks = ReentrantCallbackGroup()
         self._busy = False
@@ -64,6 +69,8 @@ class RemovalExecutorNode(Node):
         self._scene_capture = self.create_client(Trigger, f"{ns}/begin_arrival_capture",
                                                  callback_group=self._callbacks)
         self._scene_build = self.create_client(Trigger, f"{ns}/build",
+                                               callback_group=self._callbacks)
+        self._scene_clear = self.create_client(Trigger, f"{ns}/clear",
                                                callback_group=self._callbacks)
         self._arrival_ready = False
         self.create_subscription(Bool, f"{ns}/arrival_ready", self._on_arrival_ready, 1,
@@ -93,6 +100,9 @@ class RemovalExecutorNode(Node):
 
     def _run(self, goal_handle):
         goal = goal_handle.request
+        # The arm may have been parked since; only a stand-off reached in this
+        # sequence is a pose to back out from.
+        self._last_standoff = None
         targets = goal.sequence.targets
         result = RemoveTargets.Result()
         feedback = RemoveTargets.Feedback()
@@ -129,6 +139,9 @@ class RemovalExecutorNode(Node):
             if not outcome.success and goal.stop_on_failure:
                 break
 
+        # The park that follows is a joint move that knows nothing of the tree;
+        # it should start outside the canopy.
+        self._back_out(goal_handle, "sequence done")
         goal_handle.succeed()
         return self._finish(result)
 
@@ -147,7 +160,8 @@ class RemovalExecutorNode(Node):
 
         self._status(goal_handle, feedback, "moving to stand-off")
         self._move(approach, ExecuteApproach.Goal.MOTION_PLAN, goal_handle,
-                   RemovalResult.FAILURE_PLANNING)
+                   RemovalResult.FAILURE_PLANNING, back_out=True)
+        self._last_standoff = approach
 
         if self.get_parameter("use_local_scene").value:
             self._status(goal_handle, feedback, "building local scene")
@@ -174,16 +188,20 @@ class RemovalExecutorNode(Node):
         self._move(approach, ExecuteApproach.Goal.MOTION_LINEAR, goal_handle,
                    RemovalResult.FAILURE_PLANNING)
 
-    def _move(self, pose, motion, goal_handle, failure, retract_to=None):
+    def _move(self, pose, motion, goal_handle, failure, retract_to=None, back_out=False,
+              minimum_fraction=0.0):
         request = ExecuteApproach.Goal()
         request.target_pose = pose
         request.approach_distance = 0.0
         request.motion = motion
+        request.minimum_fraction = float(minimum_fraction)
         response = self._call_action(request, goal_handle)
         if response is None:
             raise StepFailed(RemovalResult.FAILURE_ABORTED, "motion cancelled or timed out")
         if not response.success:
             if response.moveit_error_code in START_STATE_FAILURES:
+                if back_out and self._back_out(goal_handle, "start state in collision"):
+                    return self._move(pose, motion, goal_handle, failure, retract_to)
                 raise StepFailed(RemovalResult.FAILURE_ABORTED, response.message, stop=True)
             if retract_to is not None:
                 # A partial linear approach leaves the tool in the canopy.
@@ -191,6 +209,31 @@ class RemovalExecutorNode(Node):
                            RemovalResult.FAILURE_PLANNING)
             raise StepFailed(APPROACH_FAILURES.get(response.error_code, failure),
                              response.message)
+
+    def _back_out(self, goal_handle, reason):
+        """Clear the local scene and pull the tool back from the last stand-off.
+
+        The scene built at a stand-off can put wood against the fingers that
+        the plan there did not know of; every plan from that pose then starts
+        in collision. Backing straight out undoes the last approach direction.
+        """
+        if self._last_standoff is None or not self.get_parameter("use_local_scene").value:
+            return False
+        distance = float(self.get_parameter("back_out_m").value)
+        self.get_logger().warn(f"{reason}; backing out {distance:.2f} m")
+        try:
+            self._trigger(self._scene_clear, self.get_parameter("scene_capture_timeout_s").value)
+            # Any free part of the way out helps; the rest may be blocked by wood.
+            self._move(backed_off(self._last_standoff, distance),
+                       ExecuteApproach.Goal.MOTION_LINEAR, goal_handle,
+                       RemovalResult.FAILURE_ABORTED,
+                       minimum_fraction=self.get_parameter("back_out_min_fraction").value)
+        except StepFailed as failure:
+            self.get_logger().warn(f"backing out failed: {failure}")
+            return False
+        finally:
+            self._last_standoff = None
+        return True
 
     def _call_action(self, request, goal_handle):
         if not self._approach.wait_for_server(timeout_sec=5.0):

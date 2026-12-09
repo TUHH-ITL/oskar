@@ -5,6 +5,7 @@ float32 approach_distance 0.10            # [m]; 0 = move to target_pose only
 uint8 motion 0
 uint8 MOTION_PLAN=0                       # collision-aware free-space plan to target_pose
 uint8 MOTION_LINEAR=1                     # straight line from the current pose, e.g. to retract
+float32 minimum_fraction 0.0              # linear only: execute a partial path this long; 0 = node default
 ---
 bool success
 uint8 error_code
