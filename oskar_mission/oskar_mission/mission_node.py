@@ -433,6 +433,9 @@ class MissionNode(Node):
             self._stop()
             if self.legs:
                 return
+            self.get_logger().info(
+                f"tree {self.current}: base at ({position[0]:.3f}, {position[1]:.3f}), "
+                f"yaw {np.degrees(yaw):.1f} deg")
             self._start_scan()
             return
 

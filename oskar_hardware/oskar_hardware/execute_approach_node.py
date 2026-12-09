@@ -13,7 +13,7 @@ from moveit_msgs.msg import (
     OrientationConstraint,
     PositionConstraint,
 )
-from moveit_msgs.srv import GetCartesianPath
+from moveit_msgs.srv import GetCartesianPath, GetPositionIK, GetStateValidity
 from oskar_msgs.action import ExecuteApproach
 import rclpy
 from rclpy.action import ActionClient, ActionServer, CancelResponse, GoalResponse
@@ -61,6 +61,10 @@ class ExecuteApproachNode(Node):
             GetCartesianPath,
             'compute_cartesian_path',
             callback_group=self._callbacks)
+        self._ik = self.create_client(
+            GetPositionIK, 'compute_ik', callback_group=self._callbacks)
+        self._validity = self.create_client(
+            GetStateValidity, 'check_state_validity', callback_group=self._callbacks)
         self._execute_trajectory = ActionClient(
             self,
             ExecuteTrajectory,
@@ -138,6 +142,8 @@ class ExecuteApproachNode(Node):
             if wait_error:
                 return self._wait_failure(goal_handle, result, wait_error)
             if move_result.error_code.val != MoveItErrorCodes.SUCCESS:
+                if move_result.error_code.val == MoveItErrorCodes.FAILURE:
+                    self._diagnose_goal(target_pose)
                 return self._moveit_failure(
                     goal_handle, result, move_result.error_code,
                     'failed to reach stand-off pose')
@@ -291,6 +297,8 @@ class ExecuteApproachNode(Node):
         minimum_fraction = goal_handle.request.minimum_fraction or self._parameter(
             'minimum_cartesian_fraction')
         if response.fraction < minimum_fraction:
+            if response.fraction == 0.0:
+                self.get_logger().warn(f'no linear step possible; contacts now: {self._contacts()}')
             return self._abort(
                 goal_handle,
                 result,
@@ -496,7 +504,53 @@ class ExecuteApproachNode(Node):
         feedback.status = status
         goal_handle.publish_feedback(feedback)
 
+    def _diagnose_goal(self, target_pose):
+        """Log whether a goal that could not be sampled is out of reach or in collision, and with what."""
+        if not self._ik.service_is_ready():
+            return
+        solutions = []
+        for avoid_collisions in (False, True):
+            request = GetPositionIK.Request()
+            ik = request.ik_request
+            ik.group_name = self._parameter('planning_group')
+            ik.ik_link_name = self._parameter('tool_link')
+            ik.pose_stamped = target_pose
+            ik.robot_state.is_diff = True
+            ik.avoid_collisions = avoid_collisions
+            ik.timeout = Duration(seconds=0.2).to_msg()
+            response, error = self._call(self._ik, request)
+            ok = error is None and response.error_code.val == MoveItErrorCodes.SUCCESS
+            solutions.append(response.solution if ok else None)
+        if solutions[0] is None:
+            reason = 'out of reach'
+        elif solutions[1] is None:
+            reason = f'reachable, but in collision: {self._contacts(solutions[0])}'
+        else:
+            reason = 'reachable and collision-free; the planner gave up'
+        self.get_logger().warn(f'stand-off goal: {reason}')
+
+    def _contacts(self, robot_state=None):
+        """Colliding body pairs for robot_state (the current state if None)."""
+        if not self._validity.service_is_ready():
+            return 'unknown'
+        request = GetStateValidity.Request()
+        request.group_name = self._parameter('planning_group')
+        if robot_state is not None:
+            request.robot_state = robot_state
+        request.robot_state.is_diff = robot_state is None
+        response, error = self._call(self._validity, request)
+        if error is not None:
+            return 'unknown'
+        pairs = sorted({f'{c.contact_body_1}/{c.contact_body_2}' for c in response.contacts})
+        return ', '.join(pairs[:6]) or 'none reported'
+
+    def _call(self, client, request):
+        return self._run_future(client.call_async(request), _NeverCancelled,
+                                time.monotonic() + 2.0)
+
     def _moveit_failure(self, goal_handle, result, moveit_error, prefix):
+        if moveit_error.val == MoveItErrorCodes.START_STATE_IN_COLLISION:
+            self.get_logger().warn(f'start state contacts: {self._contacts()}')
         code = self._map_moveit_error(moveit_error.val)
         detail = moveit_error.message or str(moveit_error.val)
         return self._abort(
@@ -588,6 +642,10 @@ class ExecuteApproachNode(Node):
         result.message = message
         goal_handle.abort()
         return result
+
+
+class _NeverCancelled:
+    is_cancel_requested = False
 
 
 def main(args=None):
