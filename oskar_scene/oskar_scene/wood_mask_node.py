@@ -37,7 +37,12 @@ class WoodMaskNode(Node):
         self._fx = None
         self._images = {}
         self._depths = {}
-        qos = QoSProfile(depth=2, reliability=ReliabilityPolicy.RELIABLE)
+        # The model is slower than the camera. Callbacks only pair image and
+        # depth; the timer runs the model on the newest pair, so a busy model
+        # drops whole pairs rather than one half of many.
+        self._newest = None
+        self._published = 0
+        qos = QoSProfile(depth=5, reliability=ReliabilityPolicy.RELIABLE)
         self._pub = self.create_publisher(Image, self.get_parameter('mask_topic').value, qos)
         self.create_subscription(CameraInfo, self.get_parameter('camera_info_topic').value,
                                  self._on_info, qos)
@@ -45,6 +50,8 @@ class WoodMaskNode(Node):
                                  lambda m: self._pair(m, self._images, self._depths, False), qos)
         self.create_subscription(Image, self.get_parameter('depth_topic').value,
                                  lambda m: self._pair(m, self._depths, self._images, True), qos)
+        self.create_timer(0.02, self._on_timer)
+        self.create_timer(30.0, self._log_rate)
 
     def _on_info(self, msg):
         self._fx = float(msg.k[0])
@@ -57,8 +64,16 @@ class WoodMaskNode(Node):
             while len(own) > MAX_PENDING:
                 own.pop(next(iter(own)))
             return
-        image, depth = (match, msg) if is_depth else (msg, match)
-        self._publish(image, depth)
+        self._newest = (match, msg) if is_depth else (msg, match)
+
+    def _on_timer(self):
+        if self._newest is not None:
+            pair, self._newest = self._newest, None
+            self._publish(*pair)
+
+    def _log_rate(self):
+        self.get_logger().info(f"{self._published} masks in the last 30 s")
+        self._published = 0
 
     def _publish(self, image_msg, depth_msg):
         if self._fx is None or not self._pub.get_subscription_count():
@@ -72,6 +87,7 @@ class WoodMaskNode(Node):
         out = self._bridge.cv2_to_imgmsg((mask * 255).astype(np.uint8), encoding='mono8')
         out.header = image_msg.header
         self._pub.publish(out)
+        self._published += 1
 
 
 def main(args=None):

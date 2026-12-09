@@ -32,6 +32,8 @@ class DepthCloudNode(Node):
         self.declare_parameter('max_range', 2.5)
         self.declare_parameter('max_rate_hz', 5.0)
         self.declare_parameter('mask_topic', '')
+        # Depth frames kept while their mask is on its way.
+        self.declare_parameter('max_pending', 30)
 
         self._bridge = CvBridge()
         self._info = None
@@ -60,7 +62,9 @@ class DepthCloudNode(Node):
     def _on_mask(self, msg):
         key = self._key(msg)
         if key in self._pending:
-            self._publish(self._pending.pop(key), msg)
+            depth = self._pending.pop(key)
+            if self._due():
+                self._publish(depth, msg)
             return
         self._masks[key] = msg
         while len(self._masks) > 10:
@@ -69,21 +73,28 @@ class DepthCloudNode(Node):
     def _on_depth(self, msg):
         if self._info is None or not self._pub.get_subscription_count():
             return
+        if not self._use_mask:
+            if self._due():
+                self._publish(msg, None)
+            return
+        # The rate limit applies after pairing: a slow mask source masks
+        # frames of its own choosing, which a limit here would often drop.
+        mask = self._masks.pop(self._key(msg), None)
+        if mask is not None:
+            if self._due():
+                self._publish(msg, mask)
+            return
+        self._pending[self._key(msg)] = msg
+        while len(self._pending) > int(self.get_parameter('max_pending').value):
+            self._pending.pop(next(iter(self._pending)))
+
+    def _due(self):
         now = self.get_clock().now()
         period = 1.0 / float(self.get_parameter('max_rate_hz').value)
         if self._last is not None and (now - self._last).nanoseconds * 1e-9 < period:
-            return
+            return False
         self._last = now
-        if not self._use_mask:
-            self._publish(msg, None)
-            return
-        mask = self._masks.pop(self._key(msg), None)
-        if mask is not None:
-            self._publish(msg, mask)
-            return
-        self._pending[self._key(msg)] = msg
-        while len(self._pending) > 10:
-            self._pending.pop(next(iter(self._pending)))
+        return True
 
     def _publish(self, msg, mask):
         depth = self._bridge.imgmsg_to_cv2(msg, desired_encoding='passthrough')
