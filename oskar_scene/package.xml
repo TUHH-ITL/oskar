@@ -9,6 +9,7 @@
 
   <buildtool_depend>ament_python</buildtool_depend>
   <depend>cv_bridge</depend>
+  <exec_depend>oskar_detection</exec_depend>
   <depend>geometry_msgs</depend>
   <depend>moveit_msgs</depend>
   <depend>oskar_msgs</depend>

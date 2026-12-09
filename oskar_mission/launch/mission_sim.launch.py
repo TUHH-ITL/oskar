@@ -50,6 +50,7 @@ def launch_setup(context):
                     "hardware": "isaac",
                     "local_scene": context.launch_configurations["local_scene"],
                     "wood_only": context.launch_configurations["wood_only"],
+                    "wood_source": context.launch_configurations["wood_source"],
                 }.items()),
         ]
     return actions
@@ -64,6 +65,9 @@ def generate_launch_description():
         DeclareLaunchArgument("wood_only", default_value="false",
                               description="with local_scene: only trunk and branches "
                                           "go into the octomap"),
+        DeclareLaunchArgument("wood_source", default_value="labels",
+                              description="with wood_only: labels (Isaac ground truth) "
+                                          "or model (wood segmentation)"),
         DeclareLaunchArgument("rviz", default_value="false"),
         DeclareLaunchArgument("orchard_params", default_value="",
                               description="parameter file for another orchard scene, "

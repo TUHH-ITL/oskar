@@ -33,6 +33,9 @@ def launch_setup(context):
     sim_time = hardware == "isaac"
     local_scene = context.launch_configurations["local_scene"] == "true"
     wood_only = context.launch_configurations["wood_only"] == "true"
+    wood_source = context.launch_configurations["wood_source"]
+    if wood_source not in ("labels", "model"):
+        raise RuntimeError(f"wood_source must be labels or model, not {wood_source}")
 
     moveit_share = Path(get_package_share_directory("tipard_ur20_moveit_config"))
     share = Path(get_package_share_directory("oskar_removal"))
@@ -112,10 +115,15 @@ def launch_setup(context):
                              {"mask_topic": "/wrist_cam/left/wood_mask" if wood_only else ""}],
                  output="screen"),
         ]
-        if wood_only:
-            # Ground truth from Isaac's labels; the real robot gets this from a model.
+        if wood_only and wood_source == "labels":
+            # Ground truth from Isaac's labels.
             nodes.append(Node(package="oskar_scene", executable="sim_wood_mask_node",
                               name="sim_wood_mask_node", namespace="scene",
+                              parameters=[time], output="screen"))
+        elif wood_only:
+            # The segmentation model the real robot uses.
+            nodes.append(Node(package="oskar_scene", executable="wood_mask_node",
+                              name="wood_mask_node", namespace="scene",
                               parameters=[time], output="screen"))
     if context.launch_configurations["rviz"] == "true":
         nodes.append(Node(
@@ -137,6 +145,9 @@ def generate_launch_description():
         DeclareLaunchArgument("wood_only", default_value="false",
                               description="with local_scene: only trunk and branch pixels "
                                           "go into the octomap"),
+        DeclareLaunchArgument("wood_source", default_value="labels",
+                              description="with wood_only: labels (Isaac ground truth) "
+                                          "or model (wood segmentation)"),
         DeclareLaunchArgument("rviz", default_value="false"),
         OpaqueFunction(function=launch_setup),
     ])

@@ -128,3 +128,51 @@ def _points(points: np.ndarray) -> np.ndarray:
         return points.reshape(0, 3)
     points = points.reshape(-1, 3)
     return points[np.all(np.isfinite(points), axis=1)]
+
+
+def half_width_m(wood: np.ndarray, depth: np.ndarray, fx: float) -> np.ndarray:
+    """Per wood pixel, the metric half-width of the widest branch disc covering it.
+
+    A wood pixel q is the centre of a disc of dist(q) px inside the mask, which
+    is dist(q) * depth(q) / fx metres. Each pixel takes the largest such value
+    among the discs covering it, so a branch cross-section shares one width.
+    Radii are binned geometrically for speed.
+    """
+    import cv2
+
+    dist = cv2.distanceTransform(wood.astype(np.uint8), cv2.DIST_L2, 5)
+    with np.errstate(invalid='ignore'):
+        metric = np.where(wood & np.isfinite(depth), dist * depth / fx, 0).astype(np.float32)
+    out = np.zeros_like(metric)
+    edges = np.unique(np.ceil(np.geomspace(1, max(2.0, dist.max() + 1), 24)).astype(int))
+    low = 0
+    for radius in edges:
+        ring = (dist > low) & (dist <= radius)
+        low = radius
+        if ring.any():
+            kernel = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (2 * radius + 1,) * 2)
+            out = np.maximum(out, cv2.dilate(np.where(ring, metric, 0), kernel))
+    return np.where(wood, out, 0)
+
+
+def thick_wood(wood: np.ndarray, depth: np.ndarray, fx: float, min_half_width_m: float,
+               scale: float = 1.0) -> np.ndarray:
+    """Wood pixels with finite depth on branches at least min_half_width_m thick.
+
+    scale < 1 measures the width on a downscaled mask, which is much faster.
+    """
+    import cv2
+
+    wood = wood & np.isfinite(depth)
+    if min_half_width_m <= 0:
+        return wood
+    h, w = wood.shape
+    if scale < 1.0:
+        size = (max(1, round(w * scale)), max(1, round(h * scale)))
+        small = cv2.resize(wood.astype(np.uint8), size, interpolation=cv2.INTER_NEAREST) > 0
+        small_depth = cv2.resize(depth, size, interpolation=cv2.INTER_NEAREST)
+        widths = half_width_m(small, small_depth, fx * scale)
+        widths = cv2.resize(widths, (w, h), interpolation=cv2.INTER_NEAREST)
+    else:
+        widths = half_width_m(wood, depth, fx)
+    return wood & (widths >= min_half_width_m)
