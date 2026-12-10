@@ -280,3 +280,41 @@ def test_target_snapshot_and_clear_reset_cached_views():
     finally:
         node.destroy_node()
         rclpy.shutdown()
+
+def _static(node, parent, child, x):
+    transform = TransformStamped()
+    transform.header.frame_id = parent
+    transform.child_frame_id = child
+    transform.transform.translation.x = x
+    transform.transform.rotation.w = 1.0
+    node._tf_buffer.set_transform_static(transform, 'test')
+
+
+def test_remembered_views_stay_in_the_map_and_belong_to_one_tree():
+    rclpy.init()
+    node = LocalSceneNode()
+    try:
+        _static(node, 'map', 'base_link', 0.0)
+        _static(node, 'base_link', 'fixture_sensor', 0.0)
+        stamp = Time(sec=42)
+        target = ThinningCandidate(tree_id=3, diameter=0.01)
+        target.pose.header.frame_id = 'map'
+        node._remember([points_to_cloud([[1.0, 0.0, 0.0]], 'fixture_sensor', stamp)], target)
+
+        # The base moves 0.4 m along +x; the remembered point stays where it was in the map.
+        _static(node, 'map', 'base_link', 0.4)
+        cloud = points_to_cloud(np.empty((0, 3)), 'fixture_sensor', stamp)
+        points, frame, _ = node._recalled_view(cloud, np.array([0.0, 0.0, 0.0]), target)
+        np.testing.assert_allclose(points, [[0.6, 0.0, 0.0]], atol=1e-9)
+        assert frame == 'fixture_sensor'
+
+        other_tree = ThinningCandidate(tree_id=4, diameter=0.01)
+        other_tree.pose.header.frame_id = 'map'
+        points, _, _ = node._recalled_view(cloud, np.zeros(3), other_tree)
+        assert points.shape == (0, 3)
+        node._remember([cloud], other_tree)
+        points, _, _ = node._recalled_view(cloud, np.zeros(3), target)
+        assert points.shape == (0, 3)
+    finally:
+        node.destroy_node()
+        rclpy.shutdown()

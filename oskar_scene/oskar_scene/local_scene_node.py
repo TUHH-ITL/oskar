@@ -49,6 +49,9 @@ class LocalSceneNode(Node):
         self.declare_parameter('known_objects_topic', '/orchard/landmark_map')
         # With a wood-only cloud, no points near the target means no obstacles.
         self.declare_parameter('allow_empty_scene', False)
+        # Keep the views of earlier targets on the same tree, in the target's
+        # (fixed) frame, and add them to each later scene.
+        self.declare_parameter('remember_tree_views', False)
         self.declare_parameter('voxel_leaf_size', 0.01)
         self.declare_parameter('min_range', 0.30)
         self.declare_parameter('max_range', 2.50)
@@ -66,6 +69,7 @@ class LocalSceneNode(Node):
         self._snapshot = None
         self._target = None
         self._known = (None, np.zeros((0, 3)))
+        self._memory = (None, None, np.zeros((0, 3)))  # tree id, frame, points
         self._capture_active = False
         self._snapshot_armed = False
         self._ready = False
@@ -183,6 +187,10 @@ class LocalSceneNode(Node):
         try:
             target_point = self._target_point(target)
             transformed_views = [self._filter_view(cloud, target_point, target) for cloud in views]
+            if self.get_parameter('remember_tree_views').value:
+                # Earlier views go first so the current ones ray-trace over them.
+                transformed_views.insert(0, self._recalled_view(views[-1], target_point, target))
+                self._remember(views, target)
             transformed_views = [view for view in transformed_views if len(view[0])]
             if not transformed_views:
                 if not self.get_parameter('allow_empty_scene').value:
@@ -215,14 +223,45 @@ class LocalSceneNode(Node):
         return response
 
     def _filter_view(self, cloud, target_point, target):
-        points = cloud_to_points(cloud)
-        points = clip_range(points, np.zeros(3), self.get_parameter('min_range').value,
-                            self.get_parameter('max_range').value)
+        points = self._in_frame(self._clipped(cloud), cloud, self._planning_frame())
+        return self._carve_and_restore(points, cloud, target_point, target)
+
+    def _clipped(self, cloud):
+        return clip_range(cloud_to_points(cloud), np.zeros(3),
+                          self.get_parameter('min_range').value,
+                          self.get_parameter('max_range').value)
+
+    def _in_frame(self, points, cloud, frame):
         transform = self._tf_buffer.lookup_transform(
-            self._planning_frame(), cloud.header.frame_id,
-            Time.from_msg(cloud.header.stamp),
+            frame, cloud.header.frame_id, Time.from_msg(cloud.header.stamp),
             timeout=Duration(seconds=self._tf_timeout()))
-        transformed = transform_cloud_points(points, transform.transform)
+        return transform_cloud_points(points, transform.transform)
+
+    def _remember(self, views, target):
+        tree, frame = target.tree_id, target.pose.header.frame_id
+        with self._lock:
+            old_tree, old_frame, memory = self._memory
+        if (old_tree, old_frame) != (tree, frame):
+            memory = np.zeros((0, 3))
+        for cloud in views:
+            memory = np.vstack([memory, self._in_frame(self._clipped(cloud), cloud, frame)])
+        memory = voxel_downsample(memory, self.get_parameter('voxel_leaf_size').value)
+        with self._lock:
+            self._memory = (tree, frame, memory)
+
+    def _recalled_view(self, cloud, target_point, target):
+        """This tree's remembered points, as if seen from the cloud's camera."""
+        with self._lock:
+            tree, frame, memory = self._memory
+        if tree != target.tree_id or frame != target.pose.header.frame_id or not len(memory):
+            return np.zeros((0, 3)), cloud.header.frame_id, cloud.header.stamp
+        transform = self._tf_buffer.lookup_transform(
+            self._planning_frame(), frame, Time.from_msg(cloud.header.stamp),
+            timeout=Duration(seconds=self._tf_timeout()))
+        points = transform_cloud_points(memory, transform.transform)
+        return self._carve_and_restore(points, cloud, target_point, target)
+
+    def _carve_and_restore(self, transformed, cloud, target_point, target):
         transformed = crop_roi(transformed, target_point, self.get_parameter('roi_size_xyz').value)
         transformed = carve_target(transformed, target_point, target.diameter,
                                    self.get_parameter('carve_margin').value)

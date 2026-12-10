@@ -35,6 +35,7 @@ def launch_setup(context):
     local_scene = context.launch_configurations["local_scene"] == "true"
     wood_only = context.launch_configurations["wood_only"] == "true"
     wood_source = context.launch_configurations["wood_source"]
+    remember = context.launch_configurations["remember_tree_views"] == "true"
     if wood_source not in ("labels", "model"):
         raise RuntimeError(f"wood_source must be labels or model, not {wood_source}")
 
@@ -112,7 +113,9 @@ def launch_setup(context):
         nodes += [
             Node(package="oskar_scene", executable="local_scene_node", name="local_scene_node",
                  namespace="scene",
-                 parameters=[params, time, {"allow_empty_scene": wood_only}], output="screen"),
+                 parameters=[params, time, {"allow_empty_scene": wood_only,
+                                            "remember_tree_views": remember}],
+                 output="screen"),
             Node(package="oskar_scene", executable="depth_cloud_node", name="depth_cloud_node",
                  namespace="scene",
                  parameters=[params, time,
@@ -155,6 +158,9 @@ def generate_launch_description():
         DeclareLaunchArgument("wood_source", default_value="labels",
                               description="with wood_only: labels (Isaac ground truth) "
                                           "or model (wood segmentation)"),
+        DeclareLaunchArgument("remember_tree_views", default_value="false",
+                              description="with local_scene: keep earlier targets' views "
+                                          "of the same tree in each scene"),
         DeclareLaunchArgument("rviz", default_value="false"),
         OpaqueFunction(function=launch_setup),
     ])
