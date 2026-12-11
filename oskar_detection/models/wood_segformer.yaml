@@ -1,10 +1,10 @@
 # SegFormer-B2, wood (trunk, branches, twigs) vs everything else, trained by
-# synthetic_flowers on Blender wrist renders (fair_v3 + gnarled orchards).
-# Synthetic only, with the HDRI backdrop as negatives. Thick only: wood_mask_node
-# keeps branches of half-width >= 3 mm (metric, from depth).
+# synthetic_flowers: wood_segformer_bgneg fine-tuned on 20 hand-labelled real
+# Basler frames (not ZED X yet). Real held-out IoU 0.79, P 0.89, R 0.88.
+# Thick only: wood_mask_node keeps branches of half-width >= 3 mm.
 class_label: wood
 architecture: segformer
-weights: ~/oskar/synthetic_apple_flowers/results/wood/wood_segformer_bgneg/weights
+weights: ~/oskar/synthetic_apple_flowers/results/wood/real_basler/final/weights
 input_size: [960, 600]
 normalize:
   mean: [0.485, 0.456, 0.406]

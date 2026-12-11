@@ -1,0 +1,10 @@
+# SegFormer-B2, wood (trunk, branches, twigs) vs everything else, trained by
+# synthetic_flowers on Blender wrist renders, synthetic only, with the HDRI
+# backdrop as negatives. Fallback for wood_segformer.yaml.
+class_label: wood
+architecture: segformer
+weights: ~/oskar/synthetic_apple_flowers/results/wood/wood_segformer_bgneg/weights
+input_size: [960, 600]
+normalize:
+  mean: [0.485, 0.456, 0.406]
+  std: [0.229, 0.224, 0.225]
