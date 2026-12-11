@@ -84,7 +84,10 @@ def launch_setup(context):
                           "octomap_frame": "world", "octomap_resolution": 0.02,
                           # The controller's goal_time (controller_constraints.yaml)
                           # may run past the trajectory's end; give it room.
-                          "trajectory_execution.allowed_goal_duration_margin": 3.0}],
+                          "trajectory_execution.allowed_goal_duration_margin": 3.0,
+                          # The default (0.005 of the joint space, ~0.15 rad) steps
+                          # over 2 cm wood voxels that ValidateSolution then finds.
+                          "ompl.ur_manipulator.longest_valid_segment_fraction": 0.0005}],
              output="screen"),
         Node(package="oskar_hardware", executable="tool_node", name="tool_node",
              parameters=[params, time], output="screen"),
