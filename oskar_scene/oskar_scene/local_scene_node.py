@@ -52,6 +52,11 @@ class LocalSceneNode(Node):
         # Keep the views of earlier targets on the same tree, in the target's
         # (fixed) frame, and add them to each later scene.
         self.declare_parameter('remember_tree_views', False)
+        # Keep every incoming view (the tree scan's too) in memory_frame, within
+        # memory_radius of the camera, and add them to each scene.
+        self.declare_parameter('remember_all_views', False)
+        self.declare_parameter('memory_frame', 'map')
+        self.declare_parameter('memory_radius', 3.0)
         self.declare_parameter('voxel_leaf_size', 0.01)
         self.declare_parameter('min_range', 0.30)
         self.declare_parameter('max_range', 2.50)
@@ -70,6 +75,7 @@ class LocalSceneNode(Node):
         self._target = None
         self._known = (None, np.zeros((0, 3)))
         self._memory = (None, None, np.zeros((0, 3)))  # tree id, frame, points
+        self._streamed = []
         self._capture_active = False
         self._snapshot_armed = False
         self._ready = False
@@ -105,6 +111,8 @@ class LocalSceneNode(Node):
         self._publish_status()
 
     def _on_cloud(self, cloud):
+        if self.get_parameter('remember_all_views').value:
+            self._stream(cloud)
         with self._lock:
             if self._snapshot_armed:
                 self._snapshot = cloud
@@ -187,10 +195,12 @@ class LocalSceneNode(Node):
         try:
             target_point = self._target_point(target)
             transformed_views = [self._filter_view(cloud, target_point, target) for cloud in views]
-            if self.get_parameter('remember_tree_views').value:
+            if (self.get_parameter('remember_tree_views').value
+                    or self.get_parameter('remember_all_views').value):
                 # Earlier views go first so the current ones ray-trace over them.
                 transformed_views.insert(0, self._recalled_view(views[-1], target_point, target))
-                self._remember(views, target)
+                if not self.get_parameter('remember_all_views').value:
+                    self._remember(views, target)
             transformed_views = [view for view in transformed_views if len(view[0])]
             if not transformed_views:
                 if not self.get_parameter('allow_empty_scene').value:
@@ -249,10 +259,46 @@ class LocalSceneNode(Node):
         with self._lock:
             self._memory = (tree, frame, memory)
 
+    def _stream(self, cloud):
+        frame = str(self.get_parameter('memory_frame').value)
+        try:
+            transform = self._tf_buffer.lookup_transform(
+                frame, cloud.header.frame_id, Time.from_msg(cloud.header.stamp),
+                timeout=Duration(seconds=self._tf_timeout()))
+        except TransformException as error:
+            self.get_logger().warn(f'view not remembered: {error}', throttle_duration_sec=10.0)
+            return
+        points = transform_cloud_points(self._clipped(cloud), transform.transform)
+        camera = np.array([transform.transform.translation.x, transform.transform.translation.y,
+                           transform.transform.translation.z])
+        with self._lock:
+            self._streamed.append(points)
+            if len(self._streamed) < 20:
+                return
+            pending, self._streamed = self._streamed, []
+            _, _, memory = self._memory
+        memory = voxel_downsample(np.vstack([memory] + pending),
+                                  self.get_parameter('voxel_leaf_size').value)
+        near = np.linalg.norm(memory - camera, axis=1) <= float(
+            self.get_parameter('memory_radius').value)
+        with self._lock:
+            self._memory = (None, frame, memory[near])
+
     def _recalled_view(self, cloud, target_point, target):
-        """This tree's remembered points, as if seen from the cloud's camera."""
+        """Remembered points, as if seen from the cloud's camera."""
         with self._lock:
             tree, frame, memory = self._memory
+            if self._streamed:
+                memory = np.vstack([memory] + self._streamed)
+        if self.get_parameter('remember_all_views').value:
+            tree = target.tree_id
+            frame = frame or str(self.get_parameter('memory_frame').value)
+            if frame != target.pose.header.frame_id:
+                transform = self._tf_buffer.lookup_transform(
+                    target.pose.header.frame_id, frame, Time.from_msg(cloud.header.stamp),
+                    timeout=Duration(seconds=self._tf_timeout()))
+                memory = transform_cloud_points(memory, transform.transform)
+                frame = target.pose.header.frame_id
         if tree != target.tree_id or frame != target.pose.header.frame_id or not len(memory):
             return np.zeros((0, 3)), cloud.header.frame_id, cloud.header.stamp
         transform = self._tf_buffer.lookup_transform(

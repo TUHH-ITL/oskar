@@ -53,6 +53,8 @@ def launch_setup(context):
                     "wood_source": context.launch_configurations["wood_source"],
                     "remember_tree_views":
                         context.launch_configurations["remember_tree_views"],
+                    "remember_all_views":
+                        context.launch_configurations["remember_all_views"],
                 }.items()),
         ]
     return actions
@@ -73,6 +75,9 @@ def generate_launch_description():
         DeclareLaunchArgument("remember_tree_views", default_value="false",
                               description="with local_scene: keep earlier targets' views "
                                           "of the same tree in each scene"),
+        DeclareLaunchArgument("remember_all_views", default_value="false",
+                              description="with local_scene: keep every view, the scan's "
+                                          "too, in each scene"),
         DeclareLaunchArgument("rviz", default_value="false"),
         DeclareLaunchArgument("orchard_params", default_value="",
                               description="parameter file for another orchard scene, "

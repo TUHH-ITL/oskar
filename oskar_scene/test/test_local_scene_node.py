@@ -2,6 +2,7 @@ from unittest.mock import patch
 
 import numpy as np
 import rclpy
+import rclpy.parameter
 from builtin_interfaces.msg import Time
 from geometry_msgs.msg import Point, PointStamped, TransformStamped
 from moveit_msgs.msg import PlanningScene
@@ -315,6 +316,29 @@ def test_remembered_views_stay_in_the_map_and_belong_to_one_tree():
         node._remember([cloud], other_tree)
         points, _, _ = node._recalled_view(cloud, np.zeros(3), target)
         assert points.shape == (0, 3)
+    finally:
+        node.destroy_node()
+        rclpy.shutdown()
+
+
+def test_streamed_views_are_recalled_for_any_tree_and_pruned_by_radius():
+    rclpy.init()
+    node = LocalSceneNode()
+    try:
+        node.set_parameters([rclpy.parameter.Parameter('remember_all_views', value=True),
+                             rclpy.parameter.Parameter('memory_radius', value=2.0),
+                             rclpy.parameter.Parameter('min_range', value=0.0)])
+        _static(node, 'map', 'base_link', 0.0)
+        _static(node, 'base_link', 'fixture_sensor', 0.0)
+        stamp = Time(sec=42)
+        for _ in range(20):
+            node._on_cloud(points_to_cloud([[1.0, 0.0, 0.0], [0.0, 2.4, 0.0]],
+                                           'fixture_sensor', stamp))
+        target = ThinningCandidate(tree_id=7, diameter=0.01)
+        target.pose.header.frame_id = 'map'
+        cloud = points_to_cloud(np.empty((0, 3)), 'fixture_sensor', stamp)
+        points, _, _ = node._recalled_view(cloud, np.zeros(3), target)
+        np.testing.assert_allclose(points, [[1.0, 0.0, 0.0]], atol=1e-9)
     finally:
         node.destroy_node()
         rclpy.shutdown()

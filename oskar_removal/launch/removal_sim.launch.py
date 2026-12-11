@@ -36,6 +36,7 @@ def launch_setup(context):
     wood_only = context.launch_configurations["wood_only"] == "true"
     wood_source = context.launch_configurations["wood_source"]
     remember = context.launch_configurations["remember_tree_views"] == "true"
+    remember_all = context.launch_configurations["remember_all_views"] == "true"
     if wood_source not in ("labels", "model"):
         raise RuntimeError(f"wood_source must be labels or model, not {wood_source}")
 
@@ -114,7 +115,8 @@ def launch_setup(context):
             Node(package="oskar_scene", executable="local_scene_node", name="local_scene_node",
                  namespace="scene",
                  parameters=[params, time, {"allow_empty_scene": wood_only,
-                                            "remember_tree_views": remember}],
+                                            "remember_tree_views": remember,
+                                            "remember_all_views": remember_all}],
                  output="screen"),
             Node(package="oskar_scene", executable="depth_cloud_node", name="depth_cloud_node",
                  namespace="scene",
@@ -161,6 +163,9 @@ def generate_launch_description():
         DeclareLaunchArgument("remember_tree_views", default_value="false",
                               description="with local_scene: keep earlier targets' views "
                                           "of the same tree in each scene"),
+        DeclareLaunchArgument("remember_all_views", default_value="false",
+                              description="with local_scene: keep every view, the scan's "
+                                          "too, in each scene"),
         DeclareLaunchArgument("rviz", default_value="false"),
         OpaqueFunction(function=launch_setup),
     ])
