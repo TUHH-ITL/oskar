@@ -41,7 +41,8 @@ tool_node:
     planning_frame: base_link
     octomap_frame: world
     octomap_resolution: 0.02
-    roi_size_xyz: [1.0, 1.0, 1.0]
+    # The arm sweeps well past the target; a 1 m box left it jamming on unmapped wood.
+    roi_size_xyz: [3.0, 3.0, 3.0]
     carve_margin: 0.02
     # Stand-off plus the tool's reach past the object, and the open 2F-85's
     # half width with margin.
