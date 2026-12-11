@@ -55,6 +55,7 @@ def launch_setup(context):
                         context.launch_configurations["remember_tree_views"],
                     "remember_all_views":
                         context.launch_configurations["remember_all_views"],
+                    **({"orchard_params": orchard} if orchard else {}),
                 }.items()),
         ]
     return actions

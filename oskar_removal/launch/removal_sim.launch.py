@@ -37,6 +37,7 @@ def launch_setup(context):
     wood_source = context.launch_configurations["wood_source"]
     remember = context.launch_configurations["remember_tree_views"] == "true"
     remember_all = context.launch_configurations["remember_all_views"] == "true"
+    orchard = context.launch_configurations["orchard_params"]
     if wood_source not in ("labels", "model"):
         raise RuntimeError(f"wood_source must be labels or model, not {wood_source}")
 
@@ -117,7 +118,8 @@ def launch_setup(context):
         nodes += [
             Node(package="oskar_scene", executable="local_scene_node", name="local_scene_node",
                  namespace="scene",
-                 parameters=[params, time, {"allow_empty_scene": wood_only,
+                 parameters=[params, *([orchard] if orchard else []), time,
+                             {"allow_empty_scene": wood_only,
                                             "remember_tree_views": remember,
                                             "remember_all_views": remember_all}],
                  output="screen"),
@@ -169,6 +171,9 @@ def generate_launch_description():
         DeclareLaunchArgument("remember_all_views", default_value="false",
                               description="with local_scene: keep every view, the scan's "
                                           "too, in each scene"),
+        DeclareLaunchArgument("orchard_params", default_value="",
+                              description="parameter file layered over the local scene's "
+                                          "config"),
         DeclareLaunchArgument("rviz", default_value="false"),
         OpaqueFunction(function=launch_setup),
     ])
