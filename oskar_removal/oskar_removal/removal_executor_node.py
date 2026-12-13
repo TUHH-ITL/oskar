@@ -94,6 +94,8 @@ class RemovalExecutorNode(Node):
         # After a motion fails part-way, drive the arm back along the joint
         # positions it passed through, to where that motion started: the way
         # in was free, so it is the likeliest way out of wood it wedged in.
+        # Rebuild the scene after the closing back-out, for a planned park.
+        self.declare_parameter("scene_for_park", False)
         self.declare_parameter("retrace", False)
         self.declare_parameter("retrace_action",
                                "/ur_manipulator_controller/follow_joint_trajectory")
@@ -255,6 +257,9 @@ class RemovalExecutorNode(Node):
         # The park that follows is a joint move that knows nothing of the tree;
         # it should start outside the canopy.
         self._back_out(goal_handle, "sequence done")
+        if (targets and self.get_parameter("scene_for_park").value
+                and self.get_parameter("use_local_scene").value):
+            self._prepare_scene(targets[min(index, len(targets) - 1)].candidate)
         goal_handle.succeed()
         return self._finish(result)
 

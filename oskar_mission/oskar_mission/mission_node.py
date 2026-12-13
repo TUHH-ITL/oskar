@@ -25,6 +25,8 @@ from ament_index_python import get_package_share_directory
 from builtin_interfaces.msg import Duration as DurationMsg
 from control_msgs.action import FollowJointTrajectory
 from geometry_msgs.msg import Twist
+from moveit_msgs.action import MoveGroup
+from moveit_msgs.msg import Constraints, JointConstraint, MoveItErrorCodes
 from rclpy.action import ActionClient
 from rclpy.node import Node
 from rclpy.qos import QoSProfile, ReliabilityPolicy
@@ -137,6 +139,15 @@ class MissionNode(Node):
         self.park_joints = park if self.thin and len(park) == len(ARM_JOINTS) else None
         self.park_client = ActionClient(
             self, FollowJointTrajectory, self.get_parameter("park_trajectory_action").value)
+        # Plan the park with MoveIt against the scene the removal left; on a
+        # failed plan, fall back to the direct joint move.
+        self.declare_parameter("park_planned", False)
+        self.declare_parameter("park_move_action", "/move_action")
+        self.declare_parameter("park_group", "ur_manipulator")
+        self.declare_parameter("park_planning_time_s", 5.0)
+        self.declare_parameter("park_velocity_scaling", 0.15)
+        self.move_client = ActionClient(
+            self, MoveGroup, self.get_parameter("park_move_action").value)
         self.arm_positions = {}
         self.create_subscription(JointState, "/joint_states", self._joint_state_callback, 10)
         self.create_timer(1.0 / self.get_parameter("control_rate_hz").value, self._tick)
@@ -362,6 +373,65 @@ class MissionNode(Node):
         return target
 
     def _park(self, then, attempt=0):
+        if attempt == 0 and bool(self.get_parameter("park_planned").value) \
+                and len(self.arm_positions) == len(ARM_JOINTS):
+            self._park_planned(then)
+            return
+        self._park_direct(then, attempt)
+
+    def _park_planned(self, then):
+        self.state = State.PARK
+        target = self._park_target()
+        goal = MoveGroup.Goal()
+        request = goal.request
+        request.group_name = self.get_parameter("park_group").value
+        request.num_planning_attempts = 1
+        request.allowed_planning_time = float(self.get_parameter("park_planning_time_s").value)
+        scaling = float(self.get_parameter("park_velocity_scaling").value)
+        request.max_velocity_scaling_factor = scaling
+        request.max_acceleration_scaling_factor = scaling
+        request.start_state.is_diff = True
+        constraints = Constraints()
+        for name, angle in zip(ARM_JOINTS, target):
+            joint = JointConstraint()
+            joint.joint_name = name
+            joint.position = angle
+            joint.tolerance_above = joint.tolerance_below = 0.01
+            joint.weight = 1.0
+            constraints.joint_constraints.append(joint)
+        request.goal_constraints.append(constraints)
+        goal.planning_options.plan_only = False
+        self.get_logger().info(f"tree {self.current}: planning the park")
+
+        def done(result):
+            code = None if result is None else result.error_code.val
+            if code == MoveItErrorCodes.SUCCESS:
+                self._check_parked(target, then)
+                return
+            self.get_logger().warn(f"planned park failed (error {code}); moving directly")
+            self._park_direct(then, 0)
+
+        self._send(self.move_client, goal, done)
+
+    def _check_parked(self, target, then):
+        # The controller does not check positions, so its success says little.
+        tolerance = float(self.get_parameter("park_tolerance_rad").value)
+        off = {name: round(self.arm_positions[name] - want, 2)
+               for name, want in zip(ARM_JOINTS, target)
+               if name in self.arm_positions
+               and abs(self.arm_positions[name] - want) > tolerance}
+        if len(self.arm_positions) < len(ARM_JOINTS):
+            self.get_logger().warn("no arm joint states; cannot check the park pose")
+        elif off:
+            self._stop()
+            self.state = State.DONE
+            self.get_logger().error(
+                f"tree {self.current}: arm is not parked, off by {off} rad; "
+                "stopping the mission rather than moving with it")
+            return
+        then()
+
+    def _park_direct(self, then, attempt=0):
         self.state = State.PARK
         goal = FollowJointTrajectory.Goal()
         goal.trajectory.joint_names = list(ARM_JOINTS)
@@ -384,28 +454,13 @@ class MissionNode(Node):
 
                 def retry():
                     timer.cancel()
-                    self._park(then, attempt + 1)
+                    self._park_direct(then, attempt + 1)
                 timer = self.create_timer(PARK_RETRY_S, retry)
                 return
             if result is None or result.error_code != FollowJointTrajectory.Result.SUCCESSFUL:
                 code = None if result is None else result.error_code
                 self.get_logger().warn(f"park trajectory failed (error {code})")
-            # The controller does not check positions, so its success says little.
-            tolerance = float(self.get_parameter("park_tolerance_rad").value)
-            off = {name: round(self.arm_positions[name] - want, 2)
-                   for name, want in zip(ARM_JOINTS, point.positions)
-                   if name in self.arm_positions
-                   and abs(self.arm_positions[name] - want) > tolerance}
-            if len(self.arm_positions) < len(ARM_JOINTS):
-                self.get_logger().warn("no arm joint states; cannot check the park pose")
-            elif off:
-                self._stop()
-                self.state = State.DONE
-                self.get_logger().error(
-                    f"tree {self.current}: arm is not parked, off by {off} rad; "
-                    "stopping the mission rather than moving with it")
-                return
-            then()
+            self._check_parked(point.positions, then)
 
         self._send(self.park_client, goal, done)
 
