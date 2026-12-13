@@ -32,6 +32,8 @@ class DepthCloudNode(Node):
         self.declare_parameter('max_range', 2.5)
         self.declare_parameter('max_rate_hz', 5.0)
         self.declare_parameter('mask_topic', '')
+        # With a mask: also publish each masked frame unmasked, here.
+        self.declare_parameter('seen_cloud_topic', '')
         # Depth frames kept while their mask is on its way.
         self.declare_parameter('max_pending', 30)
 
@@ -47,6 +49,8 @@ class DepthCloudNode(Node):
             CameraInfo, self.get_parameter('camera_info_topic').value, self._on_info, qos)
         self.create_subscription(
             Image, self.get_parameter('depth_topic').value, self._on_depth, qos)
+        seen_topic = str(self.get_parameter('seen_cloud_topic').value)
+        self._seen_pub = self.create_publisher(PointCloud2, seen_topic, qos) if seen_topic else None
         self._use_mask = bool(self.get_parameter('mask_topic').value)
         if self._use_mask:
             self.create_subscription(
@@ -106,12 +110,17 @@ class DepthCloudNode(Node):
                 self.get_logger().warn(f'mask {keep.shape} does not match depth {depth.shape}',
                                        throttle_duration_sec=10.0)
                 return
+            if self._seen_pub is not None:
+                self._seen_pub.publish(self._cloud(depth, msg))
             depth = np.where(keep, depth, np.nan)
+        self._pub.publish(self._cloud(depth, msg))
+
+    def _cloud(self, depth, msg):
         k = self._info.k
         points = depth_to_points(depth, k[0], k[4], k[2], k[5],
                                  int(self.get_parameter('stride').value))
         points = points[points[:, 2] <= float(self.get_parameter('max_range').value)]
-        self._pub.publish(points_to_cloud(points, msg.header.frame_id, msg.header.stamp))
+        return points_to_cloud(points, msg.header.frame_id, msg.header.stamp)
 
 
 def main(args=None):

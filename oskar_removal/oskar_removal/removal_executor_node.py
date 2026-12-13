@@ -8,14 +8,20 @@ out: from where the arm is before the stand-off is planned, and again at the
 stand-off before the linear approach.
 """
 
+import threading
 import time
 
+import numpy as np
 import rclpy
+from builtin_interfaces.msg import Duration as DurationMsg
+from control_msgs.action import FollowJointTrajectory
 from rclpy.action import ActionClient, ActionServer, CancelResponse, GoalResponse
 from rclpy.callback_groups import ReentrantCallbackGroup
 from rclpy.executors import MultiThreadedExecutor
 from rclpy.node import Node
+from sensor_msgs.msg import JointState
 from std_msgs.msg import Bool
+from trajectory_msgs.msg import JointTrajectory, JointTrajectoryPoint
 from moveit_msgs.msg import MoveItErrorCodes
 from std_srvs.srv import Trigger
 
@@ -46,6 +52,22 @@ START_STATE_FAILURES = (MoveItErrorCodes.START_STATE_IN_COLLISION,
                         MoveItErrorCodes.START_STATE_INVALID)
 
 
+def retrace_trajectory(trail, joints, speed, start_s=0.5):
+    """trail (oldest first) driven backwards, no joint faster than speed."""
+    trajectory = JointTrajectory()
+    trajectory.joint_names = list(joints)
+    t = start_s
+    previous = trail[-1]
+    for q in reversed(trail[:-1]):
+        t += max(float(np.max(np.abs(q - previous))) / speed, 0.05)
+        previous = q
+        point = JointTrajectoryPoint()
+        point.positions = [float(v) for v in q]
+        point.time_from_start = DurationMsg(sec=int(t), nanosec=int(round((t % 1.0) * 1e9)) % 10**9)
+        trajectory.points.append(point)
+    return trajectory
+
+
 class RemovalExecutorNode(Node):
     def __init__(self):
         super().__init__("removal_executor_node")
@@ -59,6 +81,17 @@ class RemovalExecutorNode(Node):
         self.declare_parameter("back_out_min_fraction", 0.1)
         # Plan the stand-off against this target's scene, not the last one's.
         self.declare_parameter("scene_before_standoff", True)
+        # After a motion fails part-way, drive the arm back along the joint
+        # positions it passed through, to where that motion started: the way
+        # in was free, so it is the likeliest way out of wood it wedged in.
+        self.declare_parameter("retrace", False)
+        self.declare_parameter("retrace_action",
+                               "/ur_manipulator_controller/follow_joint_trajectory")
+        self.declare_parameter("retrace_step_rad", 0.02)
+        self.declare_parameter("retrace_speed_rad_s", 0.2)
+        self.declare_parameter("arm_joints", [
+            "shoulder_pan_joint", "shoulder_lift_joint", "elbow_joint",
+            "wrist_1_joint", "wrist_2_joint", "wrist_3_joint"])
         self._last_standoff = None
 
         self._callbacks = ReentrantCallbackGroup()
@@ -78,6 +111,16 @@ class RemovalExecutorNode(Node):
         self._arrival_ready = False
         self.create_subscription(Bool, f"{ns}/arrival_ready", self._on_arrival_ready, 1,
                                  callback_group=self._callbacks)
+        self._trail_lock = threading.Lock()
+        self._trail = None  # joint positions passed during the current motion
+        self._trail_last = None
+        self._joints = list(self.get_parameter("arm_joints").value)
+        if self.get_parameter("retrace").value:
+            self._retrace_client = ActionClient(
+                self, FollowJointTrajectory, self.get_parameter("retrace_action").value,
+                callback_group=self._callbacks)
+            self.create_subscription(JointState, "/joint_states", self._on_joint_states, 10,
+                                     callback_group=self._callbacks)
 
         self._server = ActionServer(
             self, RemoveTargets, "remove_targets", self._execute,
@@ -94,6 +137,59 @@ class RemovalExecutorNode(Node):
 
     def _on_arrival_ready(self, msg):
         self._arrival_ready = msg.data
+
+    def _on_joint_states(self, msg):
+        index = {name: i for i, name in enumerate(msg.name)}
+        if not all(j in index for j in self._joints):
+            return
+        q = np.array([msg.position[index[j]] for j in self._joints])
+        with self._trail_lock:
+            if self._trail is None:
+                return
+            step = float(self.get_parameter("retrace_step_rad").value)
+            if not self._trail or np.max(np.abs(q - self._trail[-1])) >= step:
+                self._trail.append(q)
+                self._trail_last = None
+            else:
+                self._trail_last = q
+
+    def _start_trail(self):
+        with self._trail_lock:
+            self._trail = [] if self.get_parameter("retrace").value else None
+            self._trail_last = None
+
+    def _end_trail(self):
+        with self._trail_lock:
+            trail, self._trail = self._trail, None
+            if trail and self._trail_last is not None:
+                trail.append(self._trail_last)
+        return trail or []
+
+    def _retrace(self, trail, goal_handle):
+        """Drive back through trail, newest first. True when the arm got back."""
+        step = float(self.get_parameter("retrace_step_rad").value)
+        if len(trail) < 2 or np.max(np.abs(trail[-1] - trail[0])) < 2 * step:
+            return False
+        if not self._retrace_client.wait_for_server(timeout_sec=5.0):
+            self.get_logger().warn("retrace: no trajectory controller")
+            return False
+        goal = FollowJointTrajectory.Goal()
+        goal.trajectory = retrace_trajectory(
+            trail, self._joints, float(self.get_parameter("retrace_speed_rad_s").value))
+        t = goal.trajectory.points[-1].time_from_start
+        self.get_logger().warn(f"retracing {len(goal.trajectory.points)} joint positions "
+                               f"over {t.sec + t.nanosec * 1e-9:.1f} s")
+        remote = self._wait(self._retrace_client.send_goal_async(goal), goal_handle)
+        if remote is None or not remote.accepted:
+            self.get_logger().warn("retrace: goal not accepted")
+            return False
+        outcome = self._wait(remote.get_result_async(), goal_handle, remote)
+        code = None if outcome is None else outcome.result.error_code
+        if code != FollowJointTrajectory.Result.SUCCESSFUL:
+            self.get_logger().warn(f"retrace failed (error {code})")
+            return False
+        self.get_logger().info("retrace done")
+        return True
 
     def _execute(self, goal_handle):
         try:
@@ -206,7 +302,12 @@ class RemovalExecutorNode(Node):
         request.approach_distance = 0.0
         request.motion = motion
         request.minimum_fraction = float(minimum_fraction)
+        self._start_trail()
         response = self._call_action(request, goal_handle)
+        trail = self._end_trail()
+        if response is None or not response.success:
+            if trail and self._retrace(trail, goal_handle):
+                retract_to = None  # back where this motion started
         if response is None:
             raise StepFailed(RemovalResult.FAILURE_ABORTED, "motion cancelled or timed out")
         if not response.success:

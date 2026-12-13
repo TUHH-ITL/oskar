@@ -98,7 +98,8 @@ def launch_setup(context):
              name="removal_planner_node", parameters=[params, time], output="screen"),
         Node(package="oskar_removal", executable="removal_executor_node",
              name="removal_executor_node",
-             parameters=[params, time, {"use_local_scene": local_scene}], output="screen"),
+             parameters=[params, *([orchard] if orchard else []), time,
+                         {"use_local_scene": local_scene}], output="screen"),
     ]
     if sim_time:
         # Isaac leaves out links merged by fixed joints; fill those from rsp.
@@ -125,7 +126,7 @@ def launch_setup(context):
                  output="screen"),
             Node(package="oskar_scene", executable="depth_cloud_node", name="depth_cloud_node",
                  namespace="scene",
-                 parameters=[params, time,
+                 parameters=[params, *([orchard] if orchard else []), time,
                              {"mask_topic": "/wrist_cam/left/wood_mask" if wood_only else ""}],
                  output="screen"),
         ]
@@ -141,7 +142,8 @@ def launch_setup(context):
             nodes.append(Node(package="oskar_scene", executable="wood_mask_node",
                               name="wood_mask_node", namespace="scene",
                               prefix=f"{venv}/bin/python3" if venv else None,
-                              parameters=[time], output="screen"))
+                              parameters=[*([orchard] if orchard else []), time],
+                              output="screen"))
     if context.launch_configurations["rviz"] == "true":
         nodes.append(Node(
             package="rviz2", executable="rviz2",
@@ -172,8 +174,8 @@ def generate_launch_description():
                               description="with local_scene: keep every view, the scan's "
                                           "too, in each scene"),
         DeclareLaunchArgument("orchard_params", default_value="",
-                              description="parameter file layered over the local scene's "
-                                          "config"),
+                              description="parameter file layered over the removal "
+                                          "executor's and the scene nodes' config"),
         DeclareLaunchArgument("rviz", default_value="false"),
         OpaqueFunction(function=launch_setup),
     ])

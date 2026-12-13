@@ -332,13 +332,43 @@ def test_streamed_views_are_recalled_for_any_tree_and_pruned_by_radius():
         _static(node, 'base_link', 'fixture_sensor', 0.0)
         stamp = Time(sec=42)
         for _ in range(20):
-            node._on_cloud(points_to_cloud([[1.0, 0.0, 0.0], [0.0, 2.4, 0.0]],
+            node._on_cloud(points_to_cloud([[0.5, 0.0, 0.0], [0.0, 2.4, 0.0]],
                                            'fixture_sensor', stamp))
         target = ThinningCandidate(tree_id=7, diameter=0.01)
         target.pose.header.frame_id = 'map'
         cloud = points_to_cloud(np.empty((0, 3)), 'fixture_sensor', stamp)
         points, _, _ = node._recalled_view(cloud, np.zeros(3), target)
-        np.testing.assert_allclose(points, [[1.0, 0.0, 0.0]], atol=1e-9)
+        # Remembered as voxel centres.
+        np.testing.assert_allclose(points, [[0.5, 0.0, 0.0]], atol=0.005 + 1e-9)
+    finally:
+        node.destroy_node()
+        rclpy.shutdown()
+
+
+def test_remembered_wood_needs_repeat_views_and_a_wood_share():
+    rclpy.init()
+    node = LocalSceneNode()
+    try:
+        node.set_parameters([rclpy.parameter.Parameter('remember_all_views', value=True),
+                             rclpy.parameter.Parameter('min_range', value=0.0),
+                             rclpy.parameter.Parameter('memory_min_views', value=3),
+                             rclpy.parameter.Parameter('memory_min_wood_ratio', value=0.5)])
+        _static(node, 'map', 'base_link', 0.0)
+        _static(node, 'base_link', 'fixture_sensor', 0.0)
+        stamp = Time(sec=42)
+        branch, leaf, flicker = [0.5, 0.0, 0.0], [0.0, 0.5, 0.0], [0.0, 0.0, 0.5]
+        for i in range(10):
+            # Every view sees all three; the branch is always wood, the leaf
+            # in 3 of 10 views, the flicker in 2.
+            wood = [branch] + ([leaf] if i < 3 else []) + ([flicker] if i < 2 else [])
+            node._on_cloud(points_to_cloud(wood, 'fixture_sensor', stamp))
+            node._stream(points_to_cloud([branch, leaf, flicker], 'fixture_sensor', stamp),
+                         wood=False)
+        target = ThinningCandidate(tree_id=1, diameter=0.01)
+        target.pose.header.frame_id = 'map'
+        cloud = points_to_cloud(np.empty((0, 3)), 'fixture_sensor', stamp)
+        points, _, _ = node._recalled_view(cloud, np.zeros(3), target)
+        np.testing.assert_allclose(points, [branch], atol=0.005 + 1e-9)
     finally:
         node.destroy_node()
         rclpy.shutdown()

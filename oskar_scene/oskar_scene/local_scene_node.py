@@ -27,6 +27,7 @@ from tf2_sensor_msgs.tf2_sensor_msgs import transform_points as transform_cloud_
 from oskar_scene.filters import (
     carve_corridor, carve_spheres, carve_target, clip_range, crop_roi, voxel_downsample)
 from oskar_scene.point_cloud import cloud_to_points, points_to_cloud
+from oskar_scene.voxel_votes import VoxelVotes
 
 
 class LocalSceneNode(Node):
@@ -57,6 +58,12 @@ class LocalSceneNode(Node):
         self.declare_parameter('remember_all_views', False)
         self.declare_parameter('memory_frame', 'map')
         self.declare_parameter('memory_radius', 3.0)
+        # Keep a remembered voxel only once this many views saw wood there, and
+        # only if at least memory_min_wood_ratio of the views that saw anything
+        # there (seen_cloud_topic: the same views, unmasked) saw wood.
+        self.declare_parameter('memory_min_views', 1)
+        self.declare_parameter('memory_min_wood_ratio', 0.0)
+        self.declare_parameter('seen_cloud_topic', '')
         self.declare_parameter('voxel_leaf_size', 0.01)
         self.declare_parameter('min_range', 0.30)
         self.declare_parameter('max_range', 2.50)
@@ -75,7 +82,8 @@ class LocalSceneNode(Node):
         self._target = None
         self._known = (None, np.zeros((0, 3)))
         self._memory = (None, None, np.zeros((0, 3)))  # tree id, frame, points
-        self._streamed = []
+        self._streamed = []  # (points in memory_frame, is wood)
+        self._votes = VoxelVotes(self.get_parameter('voxel_leaf_size').value)
         self._capture_active = False
         self._snapshot_armed = False
         self._ready = False
@@ -89,6 +97,11 @@ class LocalSceneNode(Node):
         self.create_subscription(
             PointCloud2, 'input_cloud', self._on_cloud, 10,
             callback_group=self._callbacks)
+        seen_topic = str(self.get_parameter('seen_cloud_topic').value)
+        if seen_topic and self.get_parameter('remember_all_views').value:
+            self.create_subscription(
+                PointCloud2, seen_topic, lambda cloud: self._stream(cloud, wood=False), 10,
+                callback_group=self._callbacks)
         self.create_subscription(
             ThinningCandidate, 'target', self._on_target, 10,
             callback_group=self._callbacks)
@@ -259,7 +272,7 @@ class LocalSceneNode(Node):
         with self._lock:
             self._memory = (tree, frame, memory)
 
-    def _stream(self, cloud):
+    def _stream(self, cloud, wood=True):
         frame = str(self.get_parameter('memory_frame').value)
         try:
             transform = self._tf_buffer.lookup_transform(
@@ -272,24 +285,28 @@ class LocalSceneNode(Node):
         camera = np.array([transform.transform.translation.x, transform.transform.translation.y,
                            transform.transform.translation.z])
         with self._lock:
-            self._streamed.append(points)
+            self._streamed.append((points, wood))
             if len(self._streamed) < 20:
                 return
-            pending, self._streamed = self._streamed, []
-            _, _, memory = self._memory
-        memory = voxel_downsample(np.vstack([memory] + pending),
-                                  self.get_parameter('voxel_leaf_size').value)
-        near = np.linalg.norm(memory - camera, axis=1) <= float(
-            self.get_parameter('memory_radius').value)
-        with self._lock:
-            self._memory = (None, frame, memory[near])
+            self._flush_streamed(frame, camera)
+
+    def _flush_streamed(self, frame, camera=None):
+        """Fold the buffered views into the votes; call with the lock held."""
+        for points, wood in self._streamed:
+            self._votes.add(points, wood)
+        self._streamed = []
+        if camera is not None:
+            self._votes.keep_within(camera, float(self.get_parameter('memory_radius').value))
+        self._memory = (None, frame, self._votes.points(
+            int(self.get_parameter('memory_min_views').value),
+            float(self.get_parameter('memory_min_wood_ratio').value)))
 
     def _recalled_view(self, cloud, target_point, target):
         """Remembered points, as if seen from the cloud's camera."""
         with self._lock:
-            tree, frame, memory = self._memory
             if self._streamed:
-                memory = np.vstack([memory] + self._streamed)
+                self._flush_streamed(str(self.get_parameter('memory_frame').value))
+            tree, frame, memory = self._memory
         if self.get_parameter('remember_all_views').value:
             tree = target.tree_id
             frame = frame or str(self.get_parameter('memory_frame').value)
