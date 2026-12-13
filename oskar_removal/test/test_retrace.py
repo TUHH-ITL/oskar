@@ -1,6 +1,6 @@
 import numpy as np
 
-from oskar_removal.removal_executor_node import retrace_trajectory
+from oskar_removal.removal_executor_node import retrace_trajectory, trail_end
 
 
 def test_retrace_runs_the_trail_backwards_at_bounded_speed():
@@ -12,3 +12,10 @@ def test_retrace_runs_the_trail_backwards_at_bounded_speed():
     times = [p.time_from_start.sec + p.time_from_start.nanosec * 1e-9
              for p in trajectory.points]
     np.testing.assert_allclose(times, [0.5 + 1.0, 0.5 + 1.0 + 0.5])
+
+
+def test_only_the_newest_part_of_a_long_trail_is_retraced():
+    trail = [np.full(6, 0.1 * i) for i in range(11)]
+    end = trail_end(trail, 0.25)
+    np.testing.assert_allclose(end, trail[-3:])
+    assert len(trail_end(trail[:2], 0.25)) == 2

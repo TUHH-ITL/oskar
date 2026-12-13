@@ -52,6 +52,16 @@ START_STATE_FAILURES = (MoveItErrorCodes.START_STATE_IN_COLLISION,
                         MoveItErrorCodes.START_STATE_INVALID)
 
 
+def trail_end(trail, max_rad):
+    """The newest part of trail whose summed largest joint step stays within max_rad."""
+    travelled = 0.0
+    for i in range(len(trail) - 1, 0, -1):
+        travelled += float(np.max(np.abs(trail[i] - trail[i - 1])))
+        if travelled > max_rad:
+            return trail[i:]
+    return trail
+
+
 def retrace_trajectory(trail, joints, speed, start_s=0.5):
     """trail (oldest first) driven backwards, no joint faster than speed."""
     trajectory = JointTrajectory()
@@ -89,6 +99,8 @@ class RemovalExecutorNode(Node):
                                "/ur_manipulator_controller/follow_joint_trajectory")
         self.declare_parameter("retrace_step_rad", 0.02)
         self.declare_parameter("retrace_speed_rad_s", 0.2)
+        # Only the end of the trail: the wedge is where the motion stopped.
+        self.declare_parameter("retrace_max_rad", 0.5)
         self.declare_parameter("arm_joints", [
             "shoulder_pan_joint", "shoulder_lift_joint", "elbow_joint",
             "wrist_1_joint", "wrist_2_joint", "wrist_3_joint"])
@@ -173,6 +185,7 @@ class RemovalExecutorNode(Node):
         if not self._retrace_client.wait_for_server(timeout_sec=5.0):
             self.get_logger().warn("retrace: no trajectory controller")
             return False
+        trail = trail_end(trail, float(self.get_parameter("retrace_max_rad").value))
         goal = FollowJointTrajectory.Goal()
         goal.trajectory = retrace_trajectory(
             trail, self._joints, float(self.get_parameter("retrace_speed_rad_s").value))
@@ -186,7 +199,8 @@ class RemovalExecutorNode(Node):
         outcome = self._wait(remote.get_result_async(), goal_handle, remote)
         code = None if outcome is None else outcome.result.error_code
         if code != FollowJointTrajectory.Result.SUCCESSFUL:
-            self.get_logger().warn(f"retrace failed (error {code})")
+            detail = "timed out" if outcome is None else outcome.result.error_string
+            self.get_logger().warn(f"retrace failed (error {code}: {detail})")
             return False
         self.get_logger().info("retrace done")
         return True
