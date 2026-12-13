@@ -38,6 +38,24 @@ from oskar_online_perception.kinematics import (JOINT_NAMES, forward_kinematics,
 # image down along -z: the pose that faces a tree row lying across +y.
 LOOK_ALONG_PLUS_Y = np.column_stack([[1.0, 0, 0], [0, 0, -1.0], [0, 1.0, 0]])
 
+# UR20 joints with a +-2 pi range; the elbow has +-pi.
+WRAPPING = np.array([True, True, False, True, True, True])
+WRAP_LIMIT = 2 * np.pi - 0.05
+
+
+def nearest_equivalent(solution, reference):
+    """The same pose with each wrapping joint shifted by 2 pi toward reference.
+
+    A restart seed lands on its own turn of a joint; moving there from the
+    other turn swings the arm a full circle through the vehicle and the tree.
+    """
+    out = np.array(solution, dtype=float)
+    turns = np.round((np.asarray(reference) - out) / (2 * np.pi))
+    shifted = out + turns * 2 * np.pi
+    ok = WRAPPING & (np.abs(shifted) <= WRAP_LIMIT)
+    out[ok] = shifted[ok]
+    return out
+
 
 class ScanControllerNode(Node):
     def __init__(self):
@@ -256,6 +274,7 @@ class ScanControllerNode(Node):
                         break
             if not converged or error > 5e-3:
                 continue
+            solution = nearest_equivalent(solution, seed)
             # Neighbouring waypoints are millimetres apart, so a large jump in
             # joint space means a different arm configuration reaching the same
             # point. Following it swings the camera metres between frames and
