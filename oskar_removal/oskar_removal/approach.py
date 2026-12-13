@@ -87,3 +87,29 @@ def tip_to_link(position, quaternion, tcp_offset):
     """Pose of the link the tool tip sits `tcp_offset` metres in front of, along link +Z."""
     R = matrix_from_quaternion(quaternion)
     return np.asarray(position, dtype=float) - R[:, 2] * float(tcp_offset), unit(quaternion)
+
+
+def rotation_about(axis, angle):
+    """Rotation matrix of `angle` radians about `axis` (Rodrigues)."""
+    k = unit(axis)
+    K = np.array([[0, -k[2], k[1]], [k[2], 0, -k[0]], [-k[1], k[0], 0]])
+    return np.eye(3) + np.sin(angle) * K + (1 - np.cos(angle)) * K @ K
+
+
+def turned_about(position, quaternion, centre, local_axis, angle):
+    """The tool pose turned by `angle` about its own `local_axis`, through `centre`."""
+    R = matrix_from_quaternion(quaternion)
+    turn = rotation_about(R @ np.asarray(local_axis, dtype=float), angle)
+    centre = np.asarray(centre, dtype=float)
+    moved = centre + turn @ (np.asarray(position, dtype=float) - centre)
+    return moved, quaternion_from_matrix(turn @ R)
+
+
+def standoff_turns(rolls_deg, tilts_deg):
+    """(tool axis, radians) to try after the plain stand-off: rolls about +Z,
+    then tilts about +X and +Y, each both ways."""
+    turns = [((0.0, 0.0, 1.0), np.radians(a)) for a in rolls_deg]
+    for a in tilts_deg:
+        for axis in ((1.0, 0.0, 0.0), (0.0, 1.0, 0.0)):
+            turns += [(axis, np.radians(a)), (axis, -np.radians(a))]
+    return turns

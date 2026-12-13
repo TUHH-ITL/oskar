@@ -19,3 +19,19 @@ def test_only_the_newest_part_of_a_long_trail_is_retraced():
     end = trail_end(trail, 0.25)
     np.testing.assert_allclose(end, trail[-3:])
     assert len(trail_end(trail[:2], 0.25)) == 2
+
+
+def test_turned_stand_off_keeps_distance_and_faces_the_target():
+    from oskar_removal.approach import (approach_pose, matrix_from_quaternion,
+                                        standoff_turns, turned_about)
+    target = np.array([1.0, 2.0, 1.5])
+    tip, q = approach_pose(target, (0.0, -1.0, 0.0), 0.2)
+    turns = standoff_turns([90.0], [20.0])
+    assert len(turns) == 5
+    for axis, angle in turns:
+        moved, turned = turned_about(tip, q, target, axis, angle)
+        assert np.isclose(np.linalg.norm(moved - target), 0.2)
+        tool_z = matrix_from_quaternion(turned)[:, 2]
+        assert np.allclose(moved + tool_z * 0.2, target)
+    moved, _ = turned_about(tip, q, target, (0.0, 0.0, 1.0), np.pi / 2)
+    assert np.allclose(moved, tip)

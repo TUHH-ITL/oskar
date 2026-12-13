@@ -28,14 +28,17 @@ from std_srvs.srv import Trigger
 from oskar_msgs.action import ExecuteApproach, RemoveTargets
 from oskar_msgs.msg import ThinningCandidate, RemovalResult
 from oskar_msgs.srv import SetToolState
+from oskar_removal.approach import standoff_turns, turned_about
 from oskar_removal.conversions import backed_off, pose_from, position_of, quaternion_of, stamped
 
 
 class StepFailed(Exception):
-    def __init__(self, reason, message, stop=False):
+    def __init__(self, reason, message, stop=False, unplanned=False):
         super().__init__(message)
         self.reason = reason
         self.stop = stop
+        # No plan was found, so the arm has not moved.
+        self.unplanned = unplanned
 
 
 APPROACH_FAILURES = {
@@ -48,6 +51,10 @@ APPROACH_FAILURES = {
 
 # The arm's current state is unusable, e.g. in self-collision or a hair past a
 # joint limit after tracking error. Every plan from it fails the same way.
+# move_group gave up before moving: FAILURE is "unable to sample any valid
+# states for goal tree", the stand-off pose itself is unusable.
+UNPLANNED = (MoveItErrorCodes.FAILURE, MoveItErrorCodes.PLANNING_FAILED,
+             MoveItErrorCodes.NO_IK_SOLUTION, MoveItErrorCodes.GOAL_IN_COLLISION)
 START_STATE_FAILURES = (MoveItErrorCodes.START_STATE_IN_COLLISION,
                         MoveItErrorCodes.START_STATE_INVALID)
 
@@ -93,9 +100,15 @@ class RemovalExecutorNode(Node):
         self.declare_parameter("scene_before_standoff", True)
         # After a motion fails part-way, drive the arm back along the joint
         # positions it passed through, to where that motion started: the way
-        # in was free, so it is the likeliest way out of wood it wedged in.
         # Rebuild the scene after the closing back-out, for a planned park.
         self.declare_parameter("scene_for_park", False)
+        # When no stand-off plan is found, retry with the tool turned about the
+        # object: rolled about its axis, then tilted; each moves the wrist.
+        self.declare_parameter("standoff_rolls_deg", [0.0])
+        self.declare_parameter("standoff_tilts_deg", [0.0])
+        # After a motion fails part-way, drive the arm back along the joint
+        # positions it passed through, to where that motion started: the way
+        # in was free, so it is the likeliest way out of wood it wedged in.
         self.declare_parameter("retrace", False)
         self.declare_parameter("retrace_action",
                                "/ur_manipulator_controller/follow_joint_trajectory")
@@ -273,8 +286,6 @@ class RemovalExecutorNode(Node):
 
     def _remove_one(self, goal_handle, goal, target, feedback):
         approach = target.approach_pose
-        contact = stamped(pose_from(position_of(target.candidate.pose.pose),
-                                    quaternion_of(approach.pose)), approach.header)
 
         rescan = None
         if (self.get_parameter("use_local_scene").value
@@ -285,8 +296,10 @@ class RemovalExecutorNode(Node):
             rescan()
 
         self._status(goal_handle, feedback, "moving to stand-off")
-        self._move(approach, ExecuteApproach.Goal.MOTION_PLAN, goal_handle,
-                   RemovalResult.FAILURE_PLANNING, back_out=True, after_back_out=rescan)
+        approach = self._reach_standoff(approach, position_of(target.candidate.pose.pose),
+                                        goal_handle, rescan)
+        contact = stamped(pose_from(position_of(target.candidate.pose.pose),
+                                    quaternion_of(approach.pose)), approach.header)
         self._last_standoff = approach
 
         if self.get_parameter("use_local_scene").value:
@@ -308,6 +321,29 @@ class RemovalExecutorNode(Node):
                 self._retract(goal_handle, feedback, approach)
         else:
             self._retract(goal_handle, feedback, approach)
+
+    def _reach_standoff(self, approach, target_position, goal_handle, rescan):
+        """Move to the stand-off; where no plan is found, to one turned about the target."""
+        turns = standoff_turns(
+            [a for a in self.get_parameter("standoff_rolls_deg").value if a],
+            [a for a in self.get_parameter("standoff_tilts_deg").value if a])
+        pose = approach
+        for attempt in range(len(turns) + 1):
+            try:
+                self._move(pose, ExecuteApproach.Goal.MOTION_PLAN, goal_handle,
+                           RemovalResult.FAILURE_PLANNING, back_out=True,
+                           after_back_out=rescan)
+                if attempt:
+                    self.get_logger().info(f"stand-off reached turned, try {attempt + 1}")
+                return pose
+            except StepFailed as failure:
+                if not failure.unplanned or attempt == len(turns):
+                    raise
+            axis, angle = turns[attempt]
+            position, q = turned_about(position_of(approach.pose), quaternion_of(approach.pose),
+                                       target_position, axis, angle)
+            pose = stamped(pose_from(position, q), approach.header)
+        return pose
 
     def _retract(self, goal_handle, feedback, approach):
         self._status(goal_handle, feedback, "retracting")
@@ -341,7 +377,7 @@ class RemovalExecutorNode(Node):
                 self._move(retract_to, ExecuteApproach.Goal.MOTION_LINEAR, goal_handle,
                            RemovalResult.FAILURE_PLANNING)
             raise StepFailed(APPROACH_FAILURES.get(response.error_code, failure),
-                             response.message)
+                             response.message, unplanned=response.moveit_error_code in UNPLANNED)
 
     def _back_out(self, goal_handle, reason):
         """Clear the local scene and pull the tool back from the last stand-off.
