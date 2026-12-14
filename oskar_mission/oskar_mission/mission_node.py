@@ -373,6 +373,14 @@ class MissionNode(Node):
         return target
 
     def _park(self, then, attempt=0):
+        if attempt == 0 and len(self.arm_positions) == len(ARM_JOINTS):
+            tolerance = float(self.get_parameter("park_tolerance_rad").value)
+            if all(abs(self.arm_positions[n] - a) <= tolerance
+                   for n, a in zip(ARM_JOINTS, self._park_target())):
+                self.state = State.PARK
+                self.get_logger().info(f"tree {self.current}: arm already parked")
+                then()
+                return
         if attempt == 0 and bool(self.get_parameter("park_planned").value) \
                 and len(self.arm_positions) == len(ARM_JOINTS):
             self._park_planned(then)
