@@ -519,6 +519,9 @@ class MissionNode(Node):
             return
 
         velocity = np.clip(self.gain * error, -self.max_speed, self.max_speed)
+        self.get_logger().info(
+            f"driving: at ({position[0]:.3f}, {position[1]:.3f}), yaw {np.degrees(yaw):.1f} deg, "
+            f"error ({error[0]:.3f}, {error[1]:.3f})", throttle_duration_sec=1.0)
         c, s = np.cos(-yaw), np.sin(-yaw)
         cmd = Twist()
         cmd.linear.x = float(c * velocity[0] - s * velocity[1])
