@@ -69,6 +69,20 @@ def trail_end(trail, max_rad):
     return trail
 
 
+def cut_loops(trail, step):
+    """trail without the detours that came back to where they started: each
+    position close to an earlier one drops everything between them."""
+    kept = []
+    for p in trail:
+        for i, q in enumerate(kept):
+            if float(np.max(np.abs(p - q))) < step:
+                del kept[i + 1:]
+                break
+        else:
+            kept.append(p)
+    return kept
+
+
 def retrace_trajectory(trail, joints, speed, start_s=0.5):
     """trail (oldest first) driven backwards, no joint faster than speed."""
     trajectory = JointTrajectory()
@@ -116,6 +130,9 @@ class RemovalExecutorNode(Node):
         self.declare_parameter("retrace_speed_rad_s", 0.2)
         # Only the end of the trail: the wedge is where the motion stopped.
         self.declare_parameter("retrace_max_rad", 0.5)
+        # When the arm is stuck for good, drive it back along everything it
+        # did since the last stand-off it reached, up to this far, and go on.
+        self.declare_parameter("recover_max_rad", 6.0)
         self.declare_parameter("arm_joints", [
             "shoulder_pan_joint", "shoulder_lift_joint", "elbow_joint",
             "wrist_1_joint", "wrist_2_joint", "wrist_3_joint"])
@@ -140,6 +157,7 @@ class RemovalExecutorNode(Node):
                                  callback_group=self._callbacks)
         self._trail_lock = threading.Lock()
         self._trail = None  # joint positions passed during the current motion
+        self._since_free = []  # joint positions since the last stand-off reached
         self._trail_last = None
         self._joints = list(self.get_parameter("arm_joints").value)
         if self.get_parameter("retrace").value:
@@ -192,7 +210,7 @@ class RemovalExecutorNode(Node):
                 trail.append(self._trail_last)
         return trail or []
 
-    def _retrace(self, trail, goal_handle):
+    def _retrace(self, trail, goal_handle, max_rad=None):
         """Drive back through trail, newest first. True when the arm got back."""
         step = float(self.get_parameter("retrace_step_rad").value)
         if len(trail) < 2 or np.max(np.abs(trail[-1] - trail[0])) < 2 * step:
@@ -200,7 +218,9 @@ class RemovalExecutorNode(Node):
         if not self._retrace_client.wait_for_server(timeout_sec=5.0):
             self.get_logger().warn("retrace: no trajectory controller")
             return False
-        trail = trail_end(trail, float(self.get_parameter("retrace_max_rad").value))
+        if max_rad is None:
+            max_rad = float(self.get_parameter("retrace_max_rad").value)
+        trail = trail_end(trail, max_rad)
         goal = FollowJointTrajectory.Goal()
         goal.trajectory = retrace_trajectory(
             trail, self._joints, float(self.get_parameter("retrace_speed_rad_s").value))
@@ -220,6 +240,18 @@ class RemovalExecutorNode(Node):
         self.get_logger().info("retrace done")
         return True
 
+    def _recover(self, goal_handle):
+        """Retrace back to the last stand-off reached; True when the arm got there."""
+        if not self.get_parameter("retrace").value or len(self._since_free) < 2:
+            return False
+        self.get_logger().warn("recovering: retracing to the last stand-off reached")
+        trail, self._since_free = self._since_free, []
+        if not self._retrace(trail, goal_handle,
+                             float(self.get_parameter("recover_max_rad").value)):
+            return False
+        self._last_standoff = None
+        return True
+
     def _execute(self, goal_handle):
         try:
             return self._run(goal_handle)
@@ -231,6 +263,7 @@ class RemovalExecutorNode(Node):
         # The arm may have been parked since; only a stand-off reached in this
         # sequence is a pose to back out from.
         self._last_standoff = None
+        self._since_free = []  # the arm starts parked
         targets = goal.sequence.targets
         result = RemoveTargets.Result()
         feedback = RemoveTargets.Feedback()
@@ -259,6 +292,8 @@ class RemovalExecutorNode(Node):
                 stop = failure.stop
             outcome.duration = (self.get_clock().now() - started).to_msg()
             result.results.append(outcome)
+            if stop and self._recover(goal_handle):
+                stop = False
             if stop:
                 self.get_logger().warn(
                     f"the arm's start state is unusable; stopping with {len(targets) - index - 1} "
@@ -301,6 +336,7 @@ class RemovalExecutorNode(Node):
         contact = stamped(pose_from(position_of(target.candidate.pose.pose),
                                     quaternion_of(approach.pose)), approach.header)
         self._last_standoff = approach
+        self._since_free = []
 
         if self.get_parameter("use_local_scene").value:
             self._status(goal_handle, feedback, "building local scene")
@@ -360,6 +396,9 @@ class RemovalExecutorNode(Node):
         self._start_trail()
         response = self._call_action(request, goal_handle)
         trail = self._end_trail()
+        if trail:
+            self._since_free = cut_loops(self._since_free + trail,
+                                         float(self.get_parameter("retrace_step_rad").value))
         if response is None or not response.success:
             if trail and self._retrace(trail, goal_handle):
                 retract_to = None  # back where this motion started

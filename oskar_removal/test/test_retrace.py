@@ -35,3 +35,12 @@ def test_turned_stand_off_keeps_distance_and_faces_the_target():
         assert np.allclose(moved + tool_z * 0.2, target)
     moved, _ = turned_about(tip, q, target, (0.0, 0.0, 1.0), np.pi / 2)
     assert np.allclose(moved, tip)
+
+
+def test_cut_loops_drops_detours_that_came_back():
+    from oskar_removal.removal_executor_node import cut_loops
+    a, b, c, d = (np.array([x, 0.0]) for x in (0.0, 0.1, 0.2, 0.3))
+    # out to c, back to a (a retrace), then out to d along another way
+    e = np.array([0.0, 0.1])
+    assert [p.tolist() for p in cut_loops([a, b, c, b, a, e], 0.02)] == [a.tolist(), e.tolist()]
+    assert len(cut_loops([a, b, c, d], 0.02)) == 4
