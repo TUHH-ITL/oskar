@@ -49,6 +49,7 @@ WRAPPING_JOINTS = {"shoulder_pan_joint", "shoulder_lift_joint",
 WRAP_LIMIT = 2 * np.pi - 0.05
 PARK_RETRIES = 12
 PARK_RETRY_S = 5.0
+JOINT_STATE_WAIT_S = 60
 
 
 class State(Enum):
@@ -372,7 +373,19 @@ class MissionNode(Node):
             target.append(float(park))
         return target
 
-    def _park(self, then, attempt=0):
+    def _park(self, then, attempt=0, waited=0):
+        if len(self.arm_positions) < len(ARM_JOINTS) and waited < JOINT_STATE_WAIT_S:
+            # Without the arm's angles the park target cannot follow its turn,
+            # and a wrapping joint may swing a full circle through the vehicle.
+            self.state = State.PARK
+            if waited == 0:
+                self.get_logger().info(f"tree {self.current}: waiting for the arm's joint states")
+
+            def retry():
+                timer.cancel()
+                self._park(then, attempt, waited + 1)
+            timer = self.create_timer(1.0, retry)
+            return
         if attempt == 0 and len(self.arm_positions) == len(ARM_JOINTS):
             tolerance = float(self.get_parameter("park_tolerance_rad").value)
             if all(abs(self.arm_positions[n] - a) <= tolerance
