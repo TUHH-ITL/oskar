@@ -38,6 +38,7 @@ def launch_setup(context):
     remember = context.launch_configurations["remember_tree_views"] == "true"
     remember_all = context.launch_configurations["remember_all_views"] == "true"
     orchard = context.launch_configurations["orchard_params"]
+    robot_padding = float(context.launch_configurations["robot_padding"])
     if wood_source not in ("labels", "model"):
         raise RuntimeError(f"wood_source must be labels or model, not {wood_source}")
 
@@ -88,7 +89,8 @@ def launch_setup(context):
                           "trajectory_execution.allowed_goal_duration_margin": 3.0,
                           # The default (0.005 of the joint space, ~0.15 rad) steps
                           # over 2 cm wood voxels that ValidateSolution then finds.
-                          "ompl.ur_manipulator.longest_valid_segment_fraction": 0.0005}],
+                          "ompl.ur_manipulator.longest_valid_segment_fraction": 0.0005,
+                          "robot_description_planning.default_robot_padding": robot_padding}],
              output="screen"),
         Node(package="oskar_hardware", executable="tool_node", name="tool_node",
              parameters=[params, time], output="screen"),
@@ -173,6 +175,9 @@ def generate_launch_description():
         DeclareLaunchArgument("remember_all_views", default_value="false",
                               description="with local_scene: keep every view, the scan's "
                                           "too, in each scene"),
+        DeclareLaunchArgument("robot_padding", default_value="0.0",
+                              description="m added around every robot link in MoveIt's "
+                                          "collision checks against the world"),
         DeclareLaunchArgument("orchard_params", default_value="",
                               description="parameter file layered over the removal "
                                           "executor's and the scene nodes' config"),

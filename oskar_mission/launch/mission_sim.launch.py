@@ -55,6 +55,7 @@ def launch_setup(context):
                         context.launch_configurations["remember_tree_views"],
                     "remember_all_views":
                         context.launch_configurations["remember_all_views"],
+                    "robot_padding": context.launch_configurations["robot_padding"],
                     **({"orchard_params": orchard} if orchard else {}),
                 }.items()),
         ]
@@ -63,6 +64,9 @@ def launch_setup(context):
 
 def generate_launch_description():
     return LaunchDescription([
+        DeclareLaunchArgument("robot_padding", default_value="0.0",
+                              description="m added around every robot link in MoveIt's "
+                                          "collision checks against the world"),
         DeclareLaunchArgument("thin", default_value="false",
                               description="decide and remove after each scan"),
         DeclareLaunchArgument("local_scene", default_value="false",
