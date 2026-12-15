@@ -13,7 +13,7 @@ from moveit_msgs.msg import PlanningSceneComponents
 from moveit_msgs.srv import GetPlanningScene
 from oskar_msgs.msg import PerTreeLandmarks, ThinningCandidate
 from rclpy.duration import Duration
-from rclpy.callback_groups import ReentrantCallbackGroup
+from rclpy.callback_groups import MutuallyExclusiveCallbackGroup, ReentrantCallbackGroup
 from rclpy.executors import MultiThreadedExecutor
 from rclpy.node import Node
 from rclpy.time import Time
@@ -119,8 +119,13 @@ class LocalSceneNode(Node):
             Trigger, 'build', self._build, callback_group=self._callbacks)
         self.create_service(
             Trigger, 'clear', self._clear, callback_group=self._callbacks)
-        self._clear_octomap = self.create_client(Empty, '/clear_octomap')
-        self._get_scene = self.create_client(GetPlanningScene, '/get_planning_scene')
+        # Own group and spare threads: build() waits on these replies while view
+        # callbacks keep the other threads busy.
+        self._replies = MutuallyExclusiveCallbackGroup()
+        self._clear_octomap = self.create_client(
+            Empty, '/clear_octomap', callback_group=self._replies)
+        self._get_scene = self.create_client(
+            GetPlanningScene, '/get_planning_scene', callback_group=self._replies)
         self._publish_status()
 
     def _on_cloud(self, cloud):
@@ -465,7 +470,7 @@ class LocalSceneNode(Node):
 def main(args=None):
     rclpy.init(args=args)
     node = LocalSceneNode()
-    executor = MultiThreadedExecutor(num_threads=2)
+    executor = MultiThreadedExecutor(num_threads=4)
     executor.add_node(node)
     try:
         executor.spin()
