@@ -372,3 +372,66 @@ def test_remembered_wood_needs_repeat_views_and_a_wood_share():
     finally:
         node.destroy_node()
         rclpy.shutdown()
+
+
+def test_failed_build_retries_then_keeps_previous_scene_of_same_tree():
+    rclpy.init()
+    node = LocalSceneNode()
+    try:
+        published = []
+        node._arrival_views = [PointCloud2() for _ in range(node._view_limit())]
+        node._target = ThinningCandidate()
+        node._target.pose.header.frame_id = 'base_link'
+        node._target.tree_id = 4
+        previous = [(np.array([[2.0, 0.0, 0.0]]), 'base_link', Time(sec=0))]
+        node._last_scene = (4, previous)
+
+        def publish(views):
+            published.append(views)
+            if views is not previous:
+                raise RuntimeError('MoveIt /clear_octomap is unavailable')
+        node._publish_scene = publish
+        with patch.object(node, '_target_point', return_value=np.zeros(3)), \
+                patch.object(node, '_filter_view', return_value=(
+                    np.array([[1.0, 0.0, 0.0]]), 'fixture_sensor', Time(sec=1))):
+            response = node._build(Trigger.Request(), Trigger.Response())
+        assert response.success and 'kept the previous scene of tree 4' in response.message
+        assert len(published) == 3 and published[-1] is previous
+        assert node._ready
+
+        node._target.tree_id = 5
+        published.clear()
+        with patch.object(node, '_target_point', return_value=np.zeros(3)), \
+                patch.object(node, '_filter_view', return_value=(
+                    np.array([[1.0, 0.0, 0.0]]), 'fixture_sensor', Time(sec=1))):
+            response = node._build(Trigger.Request(), Trigger.Response())
+        assert not response.success and len(published) == 2
+        assert not node._ready
+    finally:
+        node.destroy_node()
+        rclpy.shutdown()
+
+
+def test_incomplete_capture_keeps_previous_scene_and_success_remembers_it():
+    rclpy.init()
+    node = LocalSceneNode()
+    try:
+        node._call_empty = lambda _client: True
+        node._wait_for_updater = lambda: True
+        node._wait_for_octomap = lambda: True
+        node._target = ThinningCandidate()
+        node._target.pose.header.frame_id = 'base_link'
+        node._target.tree_id = 2
+        node._arrival_views = [PointCloud2() for _ in range(node._view_limit())]
+        with patch.object(node, '_target_point', return_value=np.zeros(3)), \
+                patch.object(node, '_filter_view', return_value=(
+                    np.array([[1.0, 0.0, 0.0]]), 'fixture_sensor', Time(sec=1))):
+            assert node._build(Trigger.Request(), Trigger.Response()).success
+        assert node._last_scene[0] == 2
+
+        node._arrival_views = []
+        response = node._build(Trigger.Request(), Trigger.Response())
+        assert response.success and 'incomplete; kept the previous scene' in response.message
+    finally:
+        node.destroy_node()
+        rclpy.shutdown()

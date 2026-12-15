@@ -82,6 +82,7 @@ class LocalSceneNode(Node):
         self._target = None
         self._known = (None, np.zeros((0, 3)))
         self._memory = (None, None, np.zeros((0, 3)))  # tree id, frame, points
+        self._last_scene = (None, None)  # tree id, views of the last scene built
         self._streamed = []  # (points in memory_frame, is wood)
         self._votes = VoxelVotes(self.get_parameter('voxel_leaf_size').value)
         self._capture_active = False
@@ -202,15 +203,15 @@ class LocalSceneNode(Node):
             if self._snapshot is not None:
                 views.append(self._snapshot)
             target = copy.deepcopy(self._target)
-        if len(self._arrival_views) < self._view_limit():
-            response.success = False
-            response.message = 'arrival capture is incomplete'
-            return response
+        incomplete = len(self._arrival_views) < self._view_limit()
         if target is None or not target.pose.header.frame_id:
             response.success = False
-            response.message = 'target ThinningCandidate with a frame is required'
+            response.message = ('arrival capture is incomplete' if incomplete
+                                else 'target ThinningCandidate with a frame is required')
             return response
         try:
+            if incomplete:
+                raise ValueError('arrival capture is incomplete')
             target_point = self._target_point(target)
             transformed_views = [self._filter_view(cloud, target_point, target) for cloud in views]
             if (self.get_parameter('remember_tree_views').value
@@ -220,34 +221,61 @@ class LocalSceneNode(Node):
                 if not self.get_parameter('remember_all_views').value:
                     self._remember(views, target)
             transformed_views = [view for view in transformed_views if len(view[0])]
-            if not transformed_views:
-                if not self.get_parameter('allow_empty_scene').value:
-                    raise ValueError('all points were removed by the scene filters')
-                if not self._call_empty(self._clear_octomap):
-                    raise RuntimeError('MoveIt /clear_octomap is unavailable')
-                self._set_ready(True)
-                response.success = True
-                response.message = 'no obstacle points; octomap left empty'
-                return response
-            if not self._call_empty(self._clear_octomap):
-                raise RuntimeError('MoveIt /clear_octomap is unavailable')
-            if not self._wait_for_updater():
-                raise RuntimeError('MoveIt octomap updater has no cloud subscriber')
-            for points, frame_id, stamp in transformed_views:
-                self._filtered_pub.publish(points_to_cloud(points, frame_id, stamp))
-                time.sleep(float(self.get_parameter('view_publish_interval').value))
-            if not self._wait_for_octomap():
-                raise RuntimeError('MoveIt octomap is empty or not ready')
-            self._set_ready(True)
-            response.success = True
-            counts = [len(points) for points, _, _ in transformed_views]
-            response.message = f'published {len(transformed_views)} filtered views, points {counts}'
-            self.get_logger().info(response.message)
+            if not transformed_views and not self.get_parameter('allow_empty_scene').value:
+                raise ValueError('all points were removed by the scene filters')
         except (RuntimeError, TransformException, ValueError) as error:
+            return self._fall_back(target, error, response)
+        error = None
+        for _attempt in range(2):
+            try:
+                self._publish_scene(transformed_views)
+                break
+            except RuntimeError as failure:
+                error = failure
+                self.get_logger().warning(f'scene build failed: {failure}')
+        else:
+            return self._fall_back(target, error, response)
+        self._last_scene = (target.tree_id, transformed_views)
+        self._set_ready(True)
+        response.success = True
+        counts = [len(points) for points, _, _ in transformed_views]
+        response.message = (f'published {len(transformed_views)} filtered views, points {counts}'
+                            if transformed_views else 'no obstacle points; octomap left empty')
+        self.get_logger().info(response.message)
+        return response
+
+    def _publish_scene(self, transformed_views):
+        if not self._call_empty(self._clear_octomap):
+            raise RuntimeError('MoveIt /clear_octomap is unavailable')
+        if not transformed_views:
+            return
+        if not self._wait_for_updater():
+            raise RuntimeError('MoveIt octomap updater has no cloud subscriber')
+        for points, frame_id, stamp in transformed_views:
+            self._filtered_pub.publish(points_to_cloud(points, frame_id, stamp))
+            time.sleep(float(self.get_parameter('view_publish_interval').value))
+        if not self._wait_for_octomap():
+            raise RuntimeError('MoveIt octomap is empty or not ready')
+
+    def _fall_back(self, target, error, response):
+        """Republish the last scene built for the same tree; fail if there is none."""
+        self._set_ready(False)
+        response.success = False
+        response.message = str(error)
+        tree, views = self._last_scene
+        if views is None or tree != target.tree_id:
             self.get_logger().error(str(error))
-            self._set_ready(False)
-            response.success = False
-            response.message = str(error)
+            return response
+        try:
+            self._publish_scene(views)
+        except RuntimeError as failure:
+            self.get_logger().error(f'{error}; previous scene not restored either: {failure}')
+            response.message = f'{error}; previous scene not restored: {failure}'
+            return response
+        self._set_ready(True)
+        response.success = True
+        response.message = f'{error}; kept the previous scene of tree {tree}'
+        self.get_logger().warning(response.message)
         return response
 
     def _filter_view(self, cloud, target_point, target):
@@ -399,7 +427,7 @@ class LocalSceneNode(Node):
             self.get_logger().warning(f'service unavailable: {client.srv_name}')
             return False
         future = client.call_async(Empty.Request())
-        deadline = time.monotonic() + self._tf_timeout()
+        deadline = time.monotonic() + self._scene_update_timeout()
         while not future.done() and time.monotonic() < deadline:
             time.sleep(0.01)
         if not future.done():

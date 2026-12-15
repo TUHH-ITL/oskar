@@ -307,7 +307,8 @@ class RemovalExecutorNode(Node):
         self._back_out(goal_handle, "sequence done")
         if (targets and self.get_parameter("scene_for_park").value
                 and self.get_parameter("use_local_scene").value):
-            self._prepare_scene(targets[min(index, len(targets) - 1)].candidate)
+            self._prepare_scene(targets[min(index, len(targets) - 1)].candidate,
+                                skip_on_failure=False)
         goal_handle.succeed()
         return self._finish(result)
 
@@ -491,16 +492,18 @@ class RemovalExecutorNode(Node):
         while not self._arrival_ready and time.monotonic() < deadline:
             time.sleep(0.05)
         if not self._arrival_ready:
-            raise StepFailed(RemovalResult.FAILURE_PLANNING, "local scene capture timed out")
+            # The build then falls back to the tree's previous scene, or fails.
+            self.get_logger().warn("local scene capture timed out")
         self._trigger(self._scene_build, timeout)
 
-    def _prepare_scene(self, candidate):
-        """Build the target's scene from the current view; on failure plan without one."""
+    def _prepare_scene(self, candidate, skip_on_failure=True):
+        """Build the target's scene from the current view; never plan without one."""
         try:
             self._build_scene(candidate)
         except StepFailed as failure:
-            self.get_logger().warn(f"no scene before the stand-off ({failure}); clearing it")
-            self._trigger(self._scene_clear, self.get_parameter("scene_capture_timeout_s").value)
+            self.get_logger().warn(f"no scene before the stand-off ({failure})")
+            if skip_on_failure:
+                raise
 
     def _trigger(self, client, timeout):
         if not client.wait_for_service(timeout_sec=timeout):
