@@ -56,6 +56,7 @@ def launch_setup(context):
                     "remember_all_views":
                         context.launch_configurations["remember_all_views"],
                     "robot_padding": context.launch_configurations["robot_padding"],
+                    "arm_padding": context.launch_configurations["arm_padding"],
                     **({"orchard_params": orchard} if orchard else {}),
                 }.items()),
         ]
@@ -64,6 +65,9 @@ def launch_setup(context):
 
 def generate_launch_description():
     return LaunchDescription([
+        DeclareLaunchArgument("arm_padding", default_value="0.0",
+                              description="m added around the shoulder, upper arm and "
+                                          "forearm only"),
         DeclareLaunchArgument("robot_padding", default_value="0.0",
                               description="m added around every robot link in MoveIt's "
                                           "collision checks against the world"),

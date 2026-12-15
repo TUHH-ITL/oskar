@@ -22,7 +22,8 @@ from rclpy.node import Node
 from sensor_msgs.msg import JointState
 from std_msgs.msg import Bool
 from trajectory_msgs.msg import JointTrajectory, JointTrajectoryPoint
-from moveit_msgs.msg import MoveItErrorCodes
+from moveit_msgs.msg import LinkPadding, MoveItErrorCodes, PlanningScene
+from moveit_msgs.srv import ApplyPlanningScene
 from std_srvs.srv import Trigger
 
 from oskar_msgs.action import ExecuteApproach, RemoveTargets
@@ -133,6 +134,10 @@ class RemovalExecutorNode(Node):
         # When the arm is stuck for good, drive it back along everything it
         # did since the last stand-off it reached, up to this far, and go on.
         self.declare_parameter("recover_max_rad", 6.0)
+        # Extra MoveIt padding against the world for these links only; the
+        # tool and wrist still have to get close to the flowers.
+        self.declare_parameter("link_padding_links", [""])
+        self.declare_parameter("link_padding_m", 0.0)
         self.declare_parameter("arm_joints", [
             "shoulder_pan_joint", "shoulder_lift_joint", "elbow_joint",
             "wrist_1_joint", "wrist_2_joint", "wrist_3_joint"])
@@ -152,6 +157,9 @@ class RemovalExecutorNode(Node):
                                                callback_group=self._callbacks)
         self._scene_clear = self.create_client(Trigger, f"{ns}/clear",
                                                callback_group=self._callbacks)
+        self._apply_scene = self.create_client(ApplyPlanningScene, "/apply_planning_scene",
+                                               callback_group=self._callbacks)
+        self._padding_applied = False
         self._arrival_ready = False
         self.create_subscription(Bool, f"{ns}/arrival_ready", self._on_arrival_ready, 1,
                                  callback_group=self._callbacks)
@@ -260,6 +268,7 @@ class RemovalExecutorNode(Node):
 
     def _run(self, goal_handle):
         goal = goal_handle.request
+        self._apply_link_padding()
         # The arm may have been parked since; only a stand-off reached in this
         # sequence is a pose to back out from.
         self._last_standoff = None
@@ -504,6 +513,26 @@ class RemovalExecutorNode(Node):
             self.get_logger().warn(f"no scene before the stand-off ({failure})")
             if skip_on_failure:
                 raise
+
+    def _apply_link_padding(self):
+        links = [name for name in self.get_parameter("link_padding_links").value if name]
+        padding = float(self.get_parameter("link_padding_m").value)
+        if self._padding_applied or not links or padding <= 0.0:
+            return
+        scene = PlanningScene(is_diff=True)
+        scene.link_padding = [LinkPadding(link_name=name, padding=padding) for name in links]
+        if not self._apply_scene.wait_for_service(timeout_sec=5.0):
+            self.get_logger().warn("/apply_planning_scene is unavailable; links not padded")
+            return
+        future = self._apply_scene.call_async(ApplyPlanningScene.Request(scene=scene))
+        deadline = time.monotonic() + 5.0
+        while not future.done() and time.monotonic() < deadline:
+            time.sleep(0.02)
+        if future.done() and future.result() is not None and future.result().success:
+            self._padding_applied = True
+            self.get_logger().info(f"padded {', '.join(links)} by {padding:.3f} m")
+        else:
+            self.get_logger().warn("link padding was not applied")
 
     def _trigger(self, client, timeout):
         if not client.wait_for_service(timeout_sec=timeout):

@@ -39,6 +39,7 @@ def launch_setup(context):
     remember_all = context.launch_configurations["remember_all_views"] == "true"
     orchard = context.launch_configurations["orchard_params"]
     robot_padding = float(context.launch_configurations["robot_padding"])
+    arm_padding = float(context.launch_configurations["arm_padding"])
     if wood_source not in ("labels", "model"):
         raise RuntimeError(f"wood_source must be labels or model, not {wood_source}")
 
@@ -101,7 +102,10 @@ def launch_setup(context):
         Node(package="oskar_removal", executable="removal_executor_node",
              name="removal_executor_node",
              parameters=[params, *([orchard] if orchard else []), time,
-                         {"use_local_scene": local_scene}], output="screen"),
+                         {"use_local_scene": local_scene,
+                          "link_padding_links": ["shoulder_link", "upper_arm_link",
+                                                 "forearm_link"],
+                          "link_padding_m": arm_padding}], output="screen"),
     ]
     if sim_time:
         # Isaac leaves out links merged by fixed joints; fill those from rsp.
@@ -175,6 +179,9 @@ def generate_launch_description():
         DeclareLaunchArgument("remember_all_views", default_value="false",
                               description="with local_scene: keep every view, the scan's "
                                           "too, in each scene"),
+        DeclareLaunchArgument("arm_padding", default_value="0.0",
+                              description="m added around the shoulder, upper arm and "
+                                          "forearm only, set by the removal executor"),
         DeclareLaunchArgument("robot_padding", default_value="0.0",
                               description="m added around every robot link in MoveIt's "
                                           "collision checks against the world"),
