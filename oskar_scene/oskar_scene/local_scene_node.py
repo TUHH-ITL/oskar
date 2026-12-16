@@ -18,7 +18,7 @@ from rclpy.executors import MultiThreadedExecutor
 from rclpy.node import Node
 from rclpy.time import Time
 from sensor_msgs.msg import PointCloud2
-from std_msgs.msg import Bool, UInt32
+from std_msgs.msg import Bool, String, UInt32
 from std_srvs.srv import Empty, Trigger
 from tf2_geometry_msgs import do_transform_point
 from tf2_ros import Buffer, TransformException, TransformListener
@@ -64,6 +64,13 @@ class LocalSceneNode(Node):
         self.declare_parameter('memory_min_views', 1)
         self.declare_parameter('memory_min_wood_ratio', 0.0)
         self.declare_parameter('seen_cloud_topic', '')
+        # The platform's pose between stops is not accurate enough to place wood
+        # seen at an earlier stop: forget it when a scan starts.
+        self.declare_parameter('memory_per_stop', True)
+        # While the tree is scanned, pass each view to MoveIt's octomap so the
+        # sweep can be checked against the wood seen so far.
+        self.declare_parameter('live_scan_scene', True)
+        self.declare_parameter('scan_event_topic', '/perception/scan_event')
         self.declare_parameter('voxel_leaf_size', 0.01)
         self.declare_parameter('min_range', 0.30)
         self.declare_parameter('max_range', 2.50)
@@ -86,6 +93,7 @@ class LocalSceneNode(Node):
         self._streamed = []  # (points in memory_frame, is wood)
         self._votes = VoxelVotes(self.get_parameter('voxel_leaf_size').value)
         self._capture_active = False
+        self._scanning = False
         self._snapshot_armed = False
         self._ready = False
         self._tf_buffer = Buffer()
@@ -105,6 +113,9 @@ class LocalSceneNode(Node):
                 callback_group=self._callbacks)
         self.create_subscription(
             ThinningCandidate, 'target', self._on_target, 10,
+            callback_group=self._callbacks)
+        self.create_subscription(
+            String, self.get_parameter('scan_event_topic').value, self._on_scan_event, 10,
             callback_group=self._callbacks)
         if float(self.get_parameter('known_object_radius').value) > 0.0:
             self.create_subscription(
@@ -132,6 +143,9 @@ class LocalSceneNode(Node):
     def _on_cloud(self, cloud):
         if self.get_parameter('remember_all_views').value:
             self._stream(cloud)
+        if self._scanning:
+            self._filtered_pub.publish(
+                points_to_cloud(self._clipped(cloud), cloud.header.frame_id, cloud.header.stamp))
         with self._lock:
             if self._snapshot_armed:
                 self._snapshot = cloud
@@ -142,6 +156,21 @@ class LocalSceneNode(Node):
                 if len(self._arrival_views) == self._view_limit():
                     self._capture_active = False
                 self._publish_status()
+
+    def _on_scan_event(self, msg):
+        if msg.data.startswith('scan_started'):
+            if self.get_parameter('memory_per_stop').value:
+                with self._lock:
+                    self._streamed = []
+                    self._votes = VoxelVotes(self.get_parameter('voxel_leaf_size').value)
+                    self._memory = (None, None, np.zeros((0, 3)))
+                    self._last_scene = (None, None)
+                    self._set_ready(False)
+            # The octomap is kept in base_link: what it holds is from the last stop.
+            self._call_empty(self._clear_octomap)
+            self._scanning = bool(self.get_parameter('live_scan_scene').value)
+        elif msg.data.startswith(('scan_finished', 'scan_failed')):
+            self._scanning = False
 
     def _on_known_objects(self, msg):
         frame = None

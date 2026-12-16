@@ -8,6 +8,7 @@ from geometry_msgs.msg import Point, PointStamped, TransformStamped
 from moveit_msgs.msg import PlanningScene
 from oskar_msgs.msg import ThinningCandidate
 from sensor_msgs.msg import PointCloud2
+from std_msgs.msg import String
 from std_srvs.srv import Trigger
 
 from oskar_scene.filters import carve_target, clip_range, crop_roi, voxel_downsample
@@ -432,6 +433,38 @@ def test_incomplete_capture_keeps_previous_scene_and_success_remembers_it():
         node._arrival_views = []
         response = node._build(Trigger.Request(), Trigger.Response())
         assert response.success and 'incomplete; kept the previous scene' in response.message
+    finally:
+        node.destroy_node()
+        rclpy.shutdown()
+
+
+def test_scan_start_forgets_earlier_stops_and_streams_views_to_moveit():
+    rclpy.init()
+    node = LocalSceneNode()
+    try:
+        node.set_parameters([rclpy.parameter.Parameter('remember_all_views', value=True),
+                             rclpy.parameter.Parameter('min_range', value=0.0)])
+        _static(node, 'map', 'base_link', 0.0)
+        _static(node, 'base_link', 'fixture_sensor', 0.0)
+        stamp = Time(sec=42)
+        for _ in range(20):
+            node._on_cloud(points_to_cloud([[0.5, 0.0, 0.0]], 'fixture_sensor', stamp))
+        published = []
+        node._filtered_pub.publish = published.append
+        with patch.object(node, '_call_empty', return_value=True) as clear:
+            node._on_scan_event(String(data='scan_started 1'))
+        clear.assert_called_once()
+        target = ThinningCandidate(tree_id=1, diameter=0.01)
+        target.pose.header.frame_id = 'map'
+        empty = points_to_cloud(np.empty((0, 3)), 'fixture_sensor', stamp)
+        points, _, _ = node._recalled_view(empty, np.zeros(3), target)
+        assert len(points) == 0
+        node._on_cloud(points_to_cloud([[0.7, 0.0, 0.0]], 'fixture_sensor', stamp))
+        assert len(published) == 1
+        assert published[0].header.frame_id == 'fixture_sensor'
+        node._on_scan_event(String(data='scan_finished 1'))
+        node._on_cloud(points_to_cloud([[0.7, 0.0, 0.0]], 'fixture_sensor', stamp))
+        assert len(published) == 1
     finally:
         node.destroy_node()
         rclpy.shutdown()

@@ -143,6 +143,7 @@ class MissionNode(Node):
         # Plan the park with MoveIt against the scene the removal left; on a
         # failed plan, fall back to the direct joint move.
         self.declare_parameter("park_planned", False)
+        self.declare_parameter("park_plan_attempts", 3)
         self.declare_parameter("park_move_action", "/move_action")
         self.declare_parameter("park_group", "ur_manipulator")
         self.declare_parameter("park_planning_time_s", 5.0)
@@ -396,11 +397,11 @@ class MissionNode(Node):
                 return
         if attempt == 0 and bool(self.get_parameter("park_planned").value) \
                 and len(self.arm_positions) == len(ARM_JOINTS):
-            self._park_planned(then)
+            self._park_planned(then, 1)
             return
         self._park_direct(then, attempt)
 
-    def _park_planned(self, then):
+    def _park_planned(self, then, attempt):
         self.state = State.PARK
         target = self._park_target()
         goal = MoveGroup.Goal()
@@ -429,8 +430,16 @@ class MissionNode(Node):
             if code == MoveItErrorCodes.SUCCESS:
                 self._check_parked(target, then)
                 return
-            self.get_logger().warn(f"planned park failed (error {code}); moving directly")
-            self._park_direct(then, 0)
+            if attempt < int(self.get_parameter("park_plan_attempts").value):
+                self.get_logger().warn(f"planned park failed (error {code}); planning again")
+                self._park_planned(then, attempt + 1)
+                return
+            # An unplanned move could drive the arm through the tree.
+            self._stop()
+            self.state = State.DONE
+            self.get_logger().error(
+                f"tree {self.current}: arm is not parked, no collision-free park after "
+                f"{attempt} plans (error {code}); stopping the mission")
 
         self._send(self.move_client, goal, done)
 

@@ -75,6 +75,9 @@ def generate_launch_description():
     return LaunchDescription([
         # trajectory hands the scan path to the arm's joint trajectory
         # controller; needed whenever oskar_removal's ros2_control stack is up.
+        DeclareLaunchArgument("scan_collision_check_service", default_value="",
+                              description="MoveIt state validity service to check the sweep "
+                                          "against; empty: unchecked"),
         DeclareLaunchArgument("scan_command_mode", default_value="joint_commands",
                               description="joint_commands or trajectory"),
         # Capture mode records the renderer's own masks as a training set, so
@@ -116,7 +119,9 @@ def generate_launch_description():
         Node(executable="scan_controller_node", name="scan_controller_node",
              package="oskar_online_perception", output="screen",
              parameters=[params, orchard,
-                         {"command_mode": LaunchConfiguration("scan_command_mode")}],
+                         {"command_mode": LaunchConfiguration("scan_command_mode"),
+                          "collision_check_service":
+                              LaunchConfiguration("scan_collision_check_service")}],
              **({"prefix": interpreter} if interpreter else {})),
         Node(package="rviz2", executable="rviz2", name="rviz2",
              condition=IfCondition(LaunchConfiguration("rviz")),

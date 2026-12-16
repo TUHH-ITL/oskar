@@ -29,6 +29,7 @@ def launch_setup(context):
                 share("oskar_online_perception", "launch", "perception_sim.launch.py")),
             launch_arguments={
                 "scan_command_mode": "trajectory" if thin else "joint_commands",
+                "scan_collision_check_service": "/check_state_validity" if thin else "",
                 "rviz": context.launch_configurations["rviz"],
                 **({"orchard_params": orchard} if orchard else {}),
             }.items()),

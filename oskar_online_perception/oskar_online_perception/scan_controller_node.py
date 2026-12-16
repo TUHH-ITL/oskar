@@ -7,12 +7,9 @@ small on purpose: the tracker associates a flower with its previous sighting
 only within a few centimetres, so the camera has to move less than that between
 frames or every flower fragments into separate landmarks.
 
-This bypasses MoveIt, which the scene is otherwise wired for through
-topic_based_ros2_control. That path is the one for real hardware, where the arm
-has to avoid the tree it is reaching into. Here the camera stays outside the
-canopy on a path that is clear by construction, and going direct removes the
-whole controller stack from the loop while the perception is being brought up.
-Do not run this and a ros2_control chain at the same time: both drive
+The path is not planned with MoveIt. With collision_check_service set, the
+waypoints just ahead of the arm are checked against MoveIt's scene while it
+sweeps, and the scan ends before the arm reaches mapped wood. Do not run this and a ros2_control chain at the same time: both drive
 /isaac_joint_commands. With the removal stack up, set command_mode to
 "trajectory": the same joint path then goes to the arm's joint trajectory
 controller, which is the only thing writing the arm commands.
@@ -23,6 +20,8 @@ import rclpy
 import tf2_ros
 from builtin_interfaces.msg import Duration as DurationMsg
 from control_msgs.action import FollowJointTrajectory
+from moveit_msgs.msg import ContactInformation
+from moveit_msgs.srv import GetStateValidity
 from rclpy.action import ActionClient
 from rclpy.node import Node
 from rclpy.qos import QoSProfile, ReliabilityPolicy
@@ -87,6 +86,12 @@ class ScanControllerNode(Node):
                                "/ur_manipulator_controller/follow_joint_trajectory")
         # Speed of the swing to the start of the sweep in trajectory mode.
         self.declare_parameter("move_to_start_speed_rad_s", 0.4)
+        # MoveIt's state validity service; empty leaves the sweep unchecked.
+        self.declare_parameter("collision_check_service", "")
+        self.declare_parameter("collision_check_group", "ur_manipulator")
+        self.declare_parameter("lookahead_m", 0.15)
+        self.declare_parameter("lookahead_samples", 6)
+        self.declare_parameter("check_period_s", 0.5)
 
         self.command_rate = self.get_parameter("command_rate_hz").value
         self.scan_speed = self.get_parameter("scan_speed_mps").value
@@ -120,6 +125,14 @@ class ScanControllerNode(Node):
         self.tree_id = None
         self.hold_ticks = 0
         self.sweep_started = 0.0
+        self.scan_token = 0
+        self.goal_handle = None
+        self.progress = 0
+        self.state_client = None
+        service = self.get_parameter("collision_check_service").value
+        if service:
+            self.state_client = self.create_client(GetStateValidity, service)
+            self.create_timer(self.get_parameter("check_period_s").value, self._look_ahead)
         self.create_timer(1.0 / self.command_rate, self._tick)
         self.get_logger().info("scan controller ready")
 
@@ -169,6 +182,8 @@ class ScanControllerNode(Node):
 
         self.trajectory = trajectory
         self.index = 0
+        self.progress = 0
+        self.scan_token += 1
         self.tree_id = int(request.tree_id)
         self.hold_ticks = int(self.get_parameter("settle_s").value * self.command_rate)
         # reached is in base_link; report it in the map frame the caller asked in.
@@ -310,17 +325,22 @@ class ScanControllerNode(Node):
             t = first_time + i * step
             point.time_from_start = DurationMsg(sec=int(t), nanosec=int((t % 1.0) * 1e9))
             goal.trajectory.points.append(point)
+        token = self.scan_token
         self.trajectory_client.send_goal_async(goal).add_done_callback(
-            lambda future: self._on_goal_response(future, on_done))
+            lambda future: self._on_goal_response(future, on_done, token))
 
-    def _on_goal_response(self, future, on_done):
+    def _on_goal_response(self, future, on_done, token):
+        if token != self.scan_token:
+            return
         handle = future.result()
         if handle is None or not handle.accepted:
             self.get_logger().error("joint trajectory goal rejected")
             self._abort_scan()
             return
+        self.goal_handle = handle
         handle.get_result_async().add_done_callback(
-            lambda result: on_done(result.result().result.error_code))
+            lambda result: token == self.scan_token
+            and on_done(result.result().result.error_code))
 
     def _on_at_start(self, error_code):
         if error_code != FollowJointTrajectory.Result.SUCCESSFUL:
@@ -343,6 +363,55 @@ class ScanControllerNode(Node):
 
     def _abort_scan(self):
         self._publish_event(f"scan_failed {self.tree_id}")
+        self.trajectory = None
+        self.tree_id = None
+
+    def _look_ahead(self):
+        """Check the next stretch of the path against MoveIt's scene."""
+        if self.trajectory is None or self.joints is None:
+            return
+        if not self.state_client.service_is_ready():
+            self.get_logger().warn("state validity service unavailable; the sweep is unchecked",
+                                   throttle_duration_sec=30.0)
+            return
+        ahead = max(1, int(self.get_parameter("lookahead_m").value / self.path_step))
+        # Nearest waypoint to the arm, searched forward only; not while the arm
+        # is still swinging to the start.
+        window = np.array(self.trajectory[self.progress:self.progress + 4 * ahead + 1])
+        distance = np.max(np.abs(window - self.joints), axis=1)
+        if float(np.min(distance)) < self.max_joint_step:
+            self.progress += int(np.argmin(distance))
+        last = min(len(self.trajectory) - 1, self.progress + ahead)
+        samples = int(self.get_parameter("lookahead_samples").value)
+        token = self.scan_token
+        for i in np.unique(np.linspace(self.progress, last, samples).astype(int)):
+            request = GetStateValidity.Request()
+            request.group_name = self.get_parameter("collision_check_group").value
+            request.robot_state.is_diff = True
+            request.robot_state.joint_state.name = list(JOINT_NAMES)
+            request.robot_state.joint_state.position = [float(v) for v in self.trajectory[i]]
+            self.state_client.call_async(request).add_done_callback(
+                lambda future, i=int(i): self._on_checked(future, i, token))
+
+    def _on_checked(self, future, index, token):
+        if token != self.scan_token or self.trajectory is None:
+            return
+        result = future.result()
+        if result is None or result.valid:
+            return
+        world = ContactInformation.WORLD_OBJECT
+        hits = sorted({f"{c.contact_body_1}/{c.contact_body_2}" for c in result.contacts
+                       if world in (c.body_type_1, c.body_type_2)})
+        if not hits:
+            return
+        self.get_logger().warn(
+            f"tree {self.tree_id}: wood ahead at sweep step {index} of {len(self.trajectory)} "
+            f"({', '.join(hits)}); ending the scan at step {self.progress}")
+        self.scan_token += 1
+        if self.goal_handle is not None:
+            self.goal_handle.cancel_goal_async()
+            self.goal_handle = None
+        self._publish_event(f"scan_finished {self.tree_id}")
         self.trajectory = None
         self.tree_id = None
 
