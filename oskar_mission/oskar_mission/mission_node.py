@@ -430,6 +430,17 @@ class MissionNode(Node):
             if code == MoveItErrorCodes.SUCCESS:
                 self._check_parked(target, then)
                 return
+            if code in (None, MoveItErrorCodes.CONTROL_FAILED) and attempt < PARK_RETRIES:
+                # No server yet, or the controller is not active: at startup the
+                # spawner may still be bringing it up.
+                self.get_logger().warn(f"planned park not executed (error {code}); retrying in "
+                                       f"{PARK_RETRY_S:.0f} s")
+
+                def retry():
+                    timer.cancel()
+                    self._park_planned(then, attempt + 1)
+                timer = self.create_timer(PARK_RETRY_S, retry)
+                return
             if attempt < int(self.get_parameter("park_plan_attempts").value):
                 self.get_logger().warn(f"planned park failed (error {code}); planning again")
                 self._park_planned(then, attempt + 1)
