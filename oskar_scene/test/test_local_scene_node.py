@@ -462,7 +462,9 @@ def test_scan_start_forgets_earlier_stops_and_streams_views_to_moveit():
         node._on_cloud(points_to_cloud([[0.7, 0.0, 0.0]], 'fixture_sensor', stamp))
         assert len(published) == 1
         assert published[0].header.frame_id == 'fixture_sensor'
-        node._on_scan_event(String(data='scan_finished 1'))
+        with patch.object(node, '_call_empty', return_value=True) as clear:
+            node._on_scan_event(String(data='scan_finished 1'))
+        clear.assert_called_once()
         node._on_cloud(points_to_cloud([[0.7, 0.0, 0.0]], 'fixture_sensor', stamp))
         assert len(published) == 1
     finally:

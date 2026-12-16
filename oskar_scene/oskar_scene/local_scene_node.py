@@ -71,6 +71,9 @@ class LocalSceneNode(Node):
         # sweep can be checked against the wood seen so far.
         self.declare_parameter('live_scan_scene', True)
         self.declare_parameter('scan_event_topic', '/perception/scan_event')
+        # The sweep's scene is not carved around targets; drop it when the scan
+        # ends so reachability is not judged against wood at the flowers.
+        self.declare_parameter('clear_after_scan', True)
         self.declare_parameter('voxel_leaf_size', 0.01)
         self.declare_parameter('min_range', 0.30)
         self.declare_parameter('max_range', 2.50)
@@ -170,7 +173,9 @@ class LocalSceneNode(Node):
             self._call_empty(self._clear_octomap)
             self._scanning = bool(self.get_parameter('live_scan_scene').value)
         elif msg.data.startswith(('scan_finished', 'scan_failed')):
-            self._scanning = False
+            was_scanning, self._scanning = self._scanning, False
+            if was_scanning and self.get_parameter('clear_after_scan').value:
+                self._call_empty(self._clear_octomap)
 
     def _on_known_objects(self, msg):
         frame = None
