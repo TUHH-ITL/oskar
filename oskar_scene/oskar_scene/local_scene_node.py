@@ -9,8 +9,8 @@ import time
 import numpy as np
 import rclpy
 from geometry_msgs.msg import PointStamped
-from moveit_msgs.msg import PlanningSceneComponents
-from moveit_msgs.srv import GetPlanningScene
+from moveit_msgs.msg import PlanningScene, PlanningSceneComponents
+from moveit_msgs.srv import ApplyPlanningScene, GetPlanningScene
 from oskar_msgs.msg import PerTreeLandmarks, ThinningCandidate
 from rclpy.duration import Duration
 from rclpy.callback_groups import MutuallyExclusiveCallbackGroup, ReentrantCallbackGroup
@@ -26,6 +26,7 @@ from tf2_sensor_msgs.tf2_sensor_msgs import transform_points as transform_cloud_
 
 from oskar_scene.filters import (
     carve_corridor, carve_spheres, carve_target, clip_range, crop_roi, voxel_downsample)
+from oskar_scene.octomap_binary import encode_occupied
 from oskar_scene.point_cloud import cloud_to_points, points_to_cloud
 from oskar_scene.voxel_votes import VoxelVotes
 
@@ -74,6 +75,12 @@ class LocalSceneNode(Node):
         # The sweep's scene is not carved around targets; drop it when the scan
         # ends so reachability is not judged against wood at the flowers.
         self.declare_parameter('clear_after_scan', True)
+        # "updater": publish views to MoveIt's point cloud octomap updater, which
+        # ray-traces free space and clears cells at the robot, erasing wood the
+        # arm touches or a later view passes. "direct": build the octomap here
+        # from exactly the published points and apply it to the planning scene.
+        self.declare_parameter('scene_input', 'updater')
+        self.declare_parameter('live_apply_interval', 1.0)
         self.declare_parameter('voxel_leaf_size', 0.01)
         self.declare_parameter('min_range', 0.30)
         self.declare_parameter('max_range', 2.50)
@@ -97,6 +104,8 @@ class LocalSceneNode(Node):
         self._votes = VoxelVotes(self.get_parameter('voxel_leaf_size').value)
         self._capture_active = False
         self._scanning = False
+        self._live_points = []
+        self._live_applied = 0.0
         self._snapshot_armed = False
         self._ready = False
         self._tf_buffer = Buffer()
@@ -141,14 +150,19 @@ class LocalSceneNode(Node):
             Empty, '/clear_octomap', callback_group=self._replies)
         self._get_scene = self.create_client(
             GetPlanningScene, '/get_planning_scene', callback_group=self._replies)
+        self._apply_scene = self.create_client(
+            ApplyPlanningScene, '/apply_planning_scene', callback_group=self._replies)
         self._publish_status()
 
     def _on_cloud(self, cloud):
         if self.get_parameter('remember_all_views').value:
             self._stream(cloud)
         if self._scanning:
-            self._filtered_pub.publish(
-                points_to_cloud(self._clipped(cloud), cloud.header.frame_id, cloud.header.stamp))
+            if self._direct():
+                self._add_live(cloud)
+            else:
+                self._filtered_pub.publish(points_to_cloud(
+                    self._clipped(cloud), cloud.header.frame_id, cloud.header.stamp))
         with self._lock:
             if self._snapshot_armed:
                 self._snapshot = cloud
@@ -171,6 +185,8 @@ class LocalSceneNode(Node):
                     self._set_ready(False)
             # The octomap is kept in base_link: what it holds is from the last stop.
             self._call_empty(self._clear_octomap)
+            with self._lock:
+                self._live_points = []
             self._scanning = bool(self.get_parameter('live_scan_scene').value)
         elif msg.data.startswith(('scan_finished', 'scan_failed')):
             was_scanning, self._scanning = self._scanning, False
@@ -279,6 +295,15 @@ class LocalSceneNode(Node):
         return response
 
     def _publish_scene(self, transformed_views):
+        if self._direct() and transformed_views:
+            points = np.vstack([self._in_frame(points, self._view_header(frame, stamp),
+                                               self._octomap_frame())
+                                for points, frame, stamp in transformed_views])
+            if not self._apply_octomap(points, wait=True):
+                raise RuntimeError('MoveIt /apply_planning_scene failed')
+            if not self._wait_for_octomap():
+                raise RuntimeError('MoveIt octomap is empty or not ready')
+            return
         if not self._call_empty(self._clear_octomap):
             raise RuntimeError('MoveIt /clear_octomap is unavailable')
         if not transformed_views:
@@ -290,6 +315,61 @@ class LocalSceneNode(Node):
             time.sleep(float(self.get_parameter('view_publish_interval').value))
         if not self._wait_for_octomap():
             raise RuntimeError('MoveIt octomap is empty or not ready')
+
+    def _direct(self):
+        return self.get_parameter('scene_input').value == 'direct'
+
+    def _octomap_frame(self):
+        return str(self.get_parameter('octomap_frame').value)
+
+    @staticmethod
+    def _view_header(frame, stamp):
+        cloud = PointCloud2()
+        cloud.header.frame_id = frame
+        cloud.header.stamp = stamp
+        return cloud
+
+    def _apply_octomap(self, points, wait):
+        """Replace MoveIt's octomap with the voxels holding the points (octomap_frame)."""
+        resolution = float(self.get_parameter('octomap_resolution').value)
+        scene = PlanningScene(is_diff=True)
+        octomap = scene.world.octomap
+        octomap.header.frame_id = self._octomap_frame()
+        octomap.origin.orientation.w = 1.0
+        octomap.octomap.header.frame_id = self._octomap_frame()
+        octomap.octomap.binary = True
+        octomap.octomap.id = 'OcTree'
+        octomap.octomap.resolution = resolution
+        octomap.octomap.data = np.frombuffer(
+            encode_occupied(points, resolution), dtype=np.int8).tolist()
+        if not self._apply_scene.wait_for_service(timeout_sec=self._tf_timeout()):
+            self.get_logger().warning('service unavailable: /apply_planning_scene')
+            return False
+        future = self._apply_scene.call_async(ApplyPlanningScene.Request(scene=scene))
+        if not wait:
+            return True
+        deadline = time.monotonic() + self._scene_update_timeout()
+        while not future.done() and time.monotonic() < deadline:
+            time.sleep(0.01)
+        return future.done() and future.exception() is None and future.result().success
+
+    def _add_live(self, cloud):
+        """Add a scan view to the live octomap; apply it at most every live_apply_interval."""
+        try:
+            points = self._in_frame(self._clipped(cloud), cloud, self._octomap_frame())
+        except TransformException as error:
+            self.get_logger().warn(f'scan view not added: {error}', throttle_duration_sec=10.0)
+            return
+        leaf = float(self.get_parameter('octomap_resolution').value)
+        with self._lock:
+            self._live_points.append(points)
+            now = time.monotonic()
+            if now - self._live_applied < float(self.get_parameter('live_apply_interval').value):
+                return
+            self._live_applied = now
+            merged = voxel_downsample(np.vstack(self._live_points), leaf)
+            self._live_points = [merged]
+        self._apply_octomap(merged, wait=False)
 
     def _fall_back(self, target, error, response):
         """Republish the last scene built for the same tree; fail if there is none."""

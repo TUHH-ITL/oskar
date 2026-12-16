@@ -56,6 +56,7 @@ def launch_setup(context):
                         context.launch_configurations["remember_tree_views"],
                     "remember_all_views":
                         context.launch_configurations["remember_all_views"],
+                    "scene_input": context.launch_configurations["scene_input"],
                     "robot_padding": context.launch_configurations["robot_padding"],
                     "arm_padding": context.launch_configurations["arm_padding"],
                     **({"orchard_params": orchard} if orchard else {}),
@@ -85,6 +86,9 @@ def generate_launch_description():
         DeclareLaunchArgument("remember_tree_views", default_value="false",
                               description="with local_scene: keep earlier targets' views "
                                           "of the same tree in each scene"),
+        DeclareLaunchArgument("scene_input", default_value="updater",
+                              description="with local_scene: updater (MoveIt's point cloud "
+                                          "updater) or direct (octomap built from the views)"),
         DeclareLaunchArgument("remember_all_views", default_value="false",
                               description="with local_scene: keep every view, the scan's "
                                           "too, in each scene"),

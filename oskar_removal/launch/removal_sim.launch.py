@@ -128,7 +128,9 @@ def launch_setup(context):
                  parameters=[params, *([orchard] if orchard else []), time,
                              {"allow_empty_scene": wood_only,
                                             "remember_tree_views": remember,
-                                            "remember_all_views": remember_all}],
+                                            "remember_all_views": remember_all,
+                                            "scene_input":
+                                                context.launch_configurations["scene_input"]}],
                  output="screen"),
             Node(package="oskar_scene", executable="depth_cloud_node", name="depth_cloud_node",
                  namespace="scene",
@@ -176,6 +178,9 @@ def generate_launch_description():
         DeclareLaunchArgument("remember_tree_views", default_value="false",
                               description="with local_scene: keep earlier targets' views "
                                           "of the same tree in each scene"),
+        DeclareLaunchArgument("scene_input", default_value="updater",
+                              description="with local_scene: updater (MoveIt's point cloud "
+                                          "updater) or direct (octomap built from the views)"),
         DeclareLaunchArgument("remember_all_views", default_value="false",
                               description="with local_scene: keep every view, the scan's "
                                           "too, in each scene"),

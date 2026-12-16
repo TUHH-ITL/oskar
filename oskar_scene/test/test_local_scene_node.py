@@ -470,3 +470,24 @@ def test_scan_start_forgets_earlier_stops_and_streams_views_to_moveit():
     finally:
         node.destroy_node()
         rclpy.shutdown()
+
+
+def test_direct_input_applies_the_views_as_one_octomap_in_its_frame():
+    rclpy.init()
+    node = LocalSceneNode()
+    try:
+        node.set_parameters([rclpy.parameter.Parameter('scene_input', value='direct'),
+                             rclpy.parameter.Parameter('octomap_frame', value='world')])
+        _static(node, 'world', 'fixture_sensor', 1.0)
+        applied = []
+        with patch.object(node, '_apply_octomap',
+                          side_effect=lambda points, wait: applied.append(points) or True), \
+                patch.object(node, '_wait_for_octomap', return_value=True), \
+                patch.object(node, '_call_empty') as clear:
+            node._publish_scene([(np.array([[0.5, 0.0, 0.0]]), 'fixture_sensor', Time(sec=1)),
+                                 (np.array([[0.0, 0.2, 0.0]]), 'fixture_sensor', Time(sec=1))])
+        clear.assert_not_called()
+        np.testing.assert_allclose(applied[0], [[1.5, 0.0, 0.0], [1.0, 0.2, 0.0]])
+    finally:
+        node.destroy_node()
+        rclpy.shutdown()
