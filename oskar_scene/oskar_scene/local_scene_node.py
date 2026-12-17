@@ -112,6 +112,8 @@ class LocalSceneNode(Node):
         self._tf_listener = TransformListener(self._tf_buffer, self, spin_thread=False)
 
         self._filtered_pub = self.create_publisher(PointCloud2, 'filtered_cloud', 10)
+        # What a direct scene gave MoveIt; nothing in MoveIt listens to it.
+        self._applied_pub = self.create_publisher(PointCloud2, 'applied_cloud', 1)
         self._arrival_ready_pub = self.create_publisher(Bool, 'arrival_ready', 1)
         self._ready_pub = self.create_publisher(Bool, 'ready', 1)
         self._view_count_pub = self.create_publisher(UInt32, 'view_count', 1)
@@ -301,6 +303,8 @@ class LocalSceneNode(Node):
                                 for points, frame, stamp in transformed_views])
             if not self._apply_octomap(points, wait=True):
                 raise RuntimeError('MoveIt /apply_planning_scene failed')
+            self._applied_pub.publish(points_to_cloud(
+                points, self._octomap_frame(), transformed_views[-1][2]))
             if not self._wait_for_octomap():
                 raise RuntimeError('MoveIt octomap is empty or not ready')
             return
