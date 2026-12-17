@@ -56,6 +56,41 @@ def nearest_equivalent(solution, reference):
     return out
 
 
+
+def column_offsets(columns, spacing):
+    """Column offsets along the row, the middle one first so the sweep starts where one column would."""
+    offsets = (np.arange(max(1, columns)) - (max(1, columns) - 1) / 2.0) * spacing
+    return sorted(offsets, key=lambda o: (abs(o), o))
+
+
+def sweep_waypoints(x, y, z_min, z_max, passes, step, angle_step):
+    """[x, y, z, yaw] camera waypoints up and down one pass after the other.
+
+    passes: (offset along the row, camera yaw in rad) per pass. Between passes
+    the camera moves sideways and turns at path step / angle step spacing.
+    """
+    waypoints = []
+    for i, (offset, yaw) in enumerate(passes):
+        zs = np.linspace(z_min, z_max, max(2, int(abs(z_max - z_min) / step)))
+        # Alternate direction so the arm does not fly back between passes.
+        if i % 2:
+            zs = zs[::-1]
+        if waypoints:
+            last = waypoints[-1]
+            runs = 1 + int(np.ceil(max(abs(x + offset - last[0]) / step, abs(yaw - last[3]) / angle_step, 1.0)))
+            for f in np.linspace(0.0, 1.0, runs)[1:-1]:
+                waypoints.append(np.array([last[0] + f * (x + offset - last[0]), y, zs[0],
+                                           last[3] + f * (yaw - last[3])]))
+        waypoints.extend(np.array([x + offset, y, z, yaw]) for z in zs)
+    return waypoints
+
+
+def yawed(rotation, yaw):
+    """rotation turned by yaw about the vertical."""
+    c, s = np.cos(yaw), np.sin(yaw)
+    return np.array([[c, -s, 0.0], [s, c, 0.0], [0.0, 0.0, 1.0]]) @ rotation
+
+
 class ScanControllerNode(Node):
     def __init__(self):
         super().__init__("scan_controller_node")
@@ -72,6 +107,9 @@ class ScanControllerNode(Node):
         self.declare_parameter("scan_speed_mps", 0.12)
         self.declare_parameter("path_step_m", 0.01)
         self.declare_parameter("column_spacing_m", 0.35)
+        # Above 0, the centre column is swept twice more with the camera turned
+        # this far toward either neighbour, to map wood the arm reaches past.
+        self.declare_parameter("side_look_deg", 0.0)
         # Upper bound on the swing into position; normally the arm arrives sooner
         # and the sweep starts then.
         self.declare_parameter("settle_s", 1.0)
@@ -240,19 +278,11 @@ class ScanControllerNode(Node):
 
         z_min = request.z_min - base_z
         z_max = request.z_max - base_z
-        columns = max(1, int(request.columns))
-        offsets = (np.arange(columns) - (columns - 1) / 2.0) * self.column_spacing
-
-        waypoints = []
-        for i, offset in enumerate(offsets):
-            steps = max(2, int(abs(z_max - z_min) / self.path_step))
-            zs = np.linspace(z_min, z_max, steps)
-            # Alternate direction so the arm does not fly back between columns.
-            if i % 2:
-                zs = zs[::-1]
-            for z in zs:
-                waypoints.append(np.array([trunk_xy[0] + offset, y, z]))
-        return waypoints
+        passes = [(offset, 0.0) for offset in column_offsets(int(request.columns), self.column_spacing)]
+        look = np.radians(self.get_parameter("side_look_deg").value)
+        if look > 0.0:
+            passes += [(0.0, look), (0.0, -look)]
+        return sweep_waypoints(trunk_xy[0], y, z_min, z_max, passes, self.path_step, np.radians(1.0))
 
     # Fallbacks for when continuing from the previous pose fails. Damped least
     # squares converges to whatever branch its seed is nearest, so a single
@@ -277,8 +307,8 @@ class ScanControllerNode(Node):
         trajectory, reached, flips = [], [], 0
         for point in waypoints:
             target = np.eye(4)
-            target[:3, :3] = rotation
-            target[:3, 3] = point
+            target[:3, :3] = yawed(rotation, point[3])
+            target[:3, 3] = point[:3]
             solution, converged, error = inverse_kinematics(
                 target, seed, tool=self.tool, position_tolerance=2e-3)
             if not converged or error > 5e-3:
