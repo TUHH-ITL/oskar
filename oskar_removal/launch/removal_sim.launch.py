@@ -103,8 +103,8 @@ def launch_setup(context):
              name="removal_executor_node",
              parameters=[params, *([orchard] if orchard else []), time,
                          {"use_local_scene": local_scene,
-                          "link_padding_links": ["shoulder_link", "upper_arm_link",
-                                                 "forearm_link"],
+                          "link_padding_links": [name for name in context.launch_configurations[
+                              "arm_padding_links"].split(",") if name],
                           "link_padding_m": arm_padding}], output="screen"),
     ]
     if sim_time:
@@ -187,6 +187,9 @@ def generate_launch_description():
         DeclareLaunchArgument("arm_padding", default_value="0.0",
                               description="m added around the shoulder, upper arm and "
                                           "forearm only, set by the removal executor"),
+        DeclareLaunchArgument("arm_padding_links",
+                              default_value="shoulder_link,upper_arm_link,forearm_link",
+                              description="comma-separated links that arm_padding applies to"),
         DeclareLaunchArgument("robot_padding", default_value="0.0",
                               description="m added around every robot link in MoveIt's "
                                           "collision checks against the world"),

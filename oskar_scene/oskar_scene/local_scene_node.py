@@ -48,6 +48,10 @@ class LocalSceneNode(Node):
         self.declare_parameter('corridor_behind', 0.0)
         # Mapped objects are soft and not obstacles; 0 keeps them in the scene.
         self.declare_parameter('known_object_radius', 0.0)
+        # scene_input direct has no self-filter: points within direct_carve_radius
+        # of these links (where they are at build time) are left out.
+        self.declare_parameter('direct_carve_links', [''])
+        self.declare_parameter('direct_carve_radius', 0.0)
         self.declare_parameter('known_objects_topic', '/orchard/landmark_map')
         # With a wood-only cloud, no points near the target means no obstacles.
         self.declare_parameter('allow_empty_scene', False)
@@ -301,6 +305,7 @@ class LocalSceneNode(Node):
             points = np.vstack([self._in_frame(points, self._view_header(frame, stamp),
                                                self._octomap_frame())
                                 for points, frame, stamp in transformed_views])
+            points = self._carve_robot(points)
             if not self._apply_octomap(points, wait=True):
                 raise RuntimeError('MoveIt /apply_planning_scene failed')
             self._applied_pub.publish(points_to_cloud(
@@ -319,6 +324,23 @@ class LocalSceneNode(Node):
             time.sleep(float(self.get_parameter('view_publish_interval').value))
         if not self._wait_for_octomap():
             raise RuntimeError('MoveIt octomap is empty or not ready')
+
+    def _carve_robot(self, points):
+        radius = float(self.get_parameter('direct_carve_radius').value)
+        links = [name for name in self.get_parameter('direct_carve_links').value if name]
+        if radius <= 0.0 or not links:
+            return points
+        centers = []
+        for link in links:
+            try:
+                transform = self._tf_buffer.lookup_transform(
+                    self._octomap_frame(), link, Time(),
+                    timeout=Duration(seconds=self._tf_timeout()))
+            except TransformException as error:
+                raise RuntimeError(f'robot not carved: {error}') from error
+            t = transform.transform.translation
+            centers.append((t.x, t.y, t.z))
+        return carve_spheres(points, np.array(centers), radius)
 
     def _direct(self):
         return self.get_parameter('scene_input').value == 'direct'

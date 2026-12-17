@@ -52,6 +52,10 @@ tool_node:
     corridor_behind: 0.05
     # Mapped flowers are soft; a flower's radius plus margin.
     known_object_radius: 0.04
+    # Only with scene_input:=direct, which has no self-filter: the gripper's space.
+    direct_carve_links: [robotiq_arg2f_base_link, left_inner_finger_pad, right_inner_finger_pad,
+                         left_outer_finger, right_outer_finger, wrist_camera]
+    direct_carve_radius: 0.05
     voxel_leaf_size: 0.01
     min_range: 0.15
     max_range: 2.5

@@ -59,6 +59,7 @@ def launch_setup(context):
                     "scene_input": context.launch_configurations["scene_input"],
                     "robot_padding": context.launch_configurations["robot_padding"],
                     "arm_padding": context.launch_configurations["arm_padding"],
+                    "arm_padding_links": context.launch_configurations["arm_padding_links"],
                     **({"orchard_params": orchard} if orchard else {}),
                 }.items()),
         ]
@@ -68,8 +69,10 @@ def launch_setup(context):
 def generate_launch_description():
     return LaunchDescription([
         DeclareLaunchArgument("arm_padding", default_value="0.0",
-                              description="m added around the shoulder, upper arm and "
-                                          "forearm only"),
+                              description="m added around the arm_padding_links"),
+        DeclareLaunchArgument("arm_padding_links",
+                              default_value="shoulder_link,upper_arm_link,forearm_link",
+                              description="comma-separated links that arm_padding applies to"),
         DeclareLaunchArgument("robot_padding", default_value="0.0",
                               description="m added around every robot link in MoveIt's "
                                           "collision checks against the world"),

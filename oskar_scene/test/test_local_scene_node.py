@@ -491,3 +491,25 @@ def test_direct_input_applies_the_views_as_one_octomap_in_its_frame():
     finally:
         node.destroy_node()
         rclpy.shutdown()
+
+
+def test_direct_input_leaves_out_the_points_around_the_carved_links():
+    rclpy.init()
+    node = LocalSceneNode()
+    try:
+        node.set_parameters([rclpy.parameter.Parameter('scene_input', value='direct'),
+                             rclpy.parameter.Parameter('octomap_frame', value='world'),
+                             rclpy.parameter.Parameter('direct_carve_links', value=['fixture_tool']),
+                             rclpy.parameter.Parameter('direct_carve_radius', value=0.1)])
+        _static(node, 'world', 'fixture_sensor', 1.0)
+        _static(node, 'world', 'fixture_tool', 1.5)
+        applied = []
+        with patch.object(node, '_apply_octomap',
+                          side_effect=lambda points, wait: applied.append(points) or True), \
+                patch.object(node, '_wait_for_octomap', return_value=True):
+            node._publish_scene([(np.array([[0.5, 0.0, 0.0], [0.0, 0.2, 0.0]]),
+                                  'fixture_sensor', Time(sec=1))])
+        np.testing.assert_allclose(applied[0], [[1.0, 0.2, 0.0]])
+    finally:
+        node.destroy_node()
+        rclpy.shutdown()
