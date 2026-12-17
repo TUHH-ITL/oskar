@@ -131,6 +131,10 @@ class MissionNode(Node):
         # just worked in; left in the canopy it holds the base back on branch
         # colliders. Needs the trajectory controller, so thinning mode only.
         self.declare_parameter("park_joints", [0.0])
+        # Joints parked on their own turn (park_joints as given), not on the turn
+        # nearest the arm: a shoulder parked a turn up reaches the sweep start
+        # only the long way round, through the tree.
+        self.declare_parameter("park_unwound_joints", [""])
         self.declare_parameter("park_duration_s", 8.0)
         # Isaac's arm settles up to 0.07 rad short of its command.
         self.declare_parameter("park_tolerance_rad", 0.15)
@@ -365,7 +369,8 @@ class MissionNode(Node):
         target = []
         for name, park in zip(ARM_JOINTS, self.park_joints):
             now = self.arm_positions.get(name)
-            if now is not None and name in WRAPPING_JOINTS:
+            unwound = name in self.get_parameter("park_unwound_joints").value
+            if now is not None and name in WRAPPING_JOINTS and not unwound:
                 # Clipped a little inside the limit: 0.05 rad off the park pose
                 # is harmless, and MoveIt refuses to plan from past a limit.
                 options = [float(np.clip(park + k * 2 * np.pi, -WRAP_LIMIT, WRAP_LIMIT))

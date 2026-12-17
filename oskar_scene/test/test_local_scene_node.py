@@ -513,3 +513,46 @@ def test_direct_input_leaves_out_the_points_around_the_carved_links():
     finally:
         node.destroy_node()
         rclpy.shutdown()
+
+
+def test_direct_scan_end_clears_only_after_the_last_live_apply_landed():
+    rclpy.init()
+    node = LocalSceneNode()
+    try:
+        node.set_parameters([rclpy.parameter.Parameter('scene_input', value='direct'),
+                             rclpy.parameter.Parameter('octomap_frame', value='world'),
+                             rclpy.parameter.Parameter('min_range', value=0.0)])
+        _static(node, 'world', 'fixture_sensor', 0.0)
+        order = []
+
+        class Pending:
+            def __init__(self):
+                self.polls = 0
+
+            def done(self):
+                self.polls += 1
+                if self.polls == 3:
+                    order.append('applied')
+                return self.polls >= 3
+
+            def exception(self):
+                return None
+
+            def result(self):
+                return type('R', (), {'success': True})()
+
+        with patch.object(node, '_call_empty', return_value=True):
+            node._on_scan_event(String(data='scan_started 0'))
+        with patch.object(node, '_apply_octomap', return_value=Pending()) as apply:
+            node._on_cloud(points_to_cloud([[0.5, 0.0, 0.0]], 'fixture_sensor', Time(sec=1)))
+        apply.assert_called_once()
+        with patch.object(node, '_call_empty', side_effect=lambda client: order.append('cleared')):
+            node._on_scan_event(String(data='scan_finished 0'))
+        assert order == ['applied', 'cleared']
+        with patch.object(node, '_apply_octomap') as apply:
+            node._live_applied = 0.0
+            node._on_cloud(points_to_cloud([[0.6, 0.0, 0.0]], 'fixture_sensor', Time(sec=2)))
+        apply.assert_not_called()
+    finally:
+        node.destroy_node()
+        rclpy.shutdown()

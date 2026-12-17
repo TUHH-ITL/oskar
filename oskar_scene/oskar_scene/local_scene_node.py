@@ -110,6 +110,9 @@ class LocalSceneNode(Node):
         self._scanning = False
         self._live_points = []
         self._live_applied = 0.0
+        # Orders live applies against the clear when the scan ends.
+        self._live_lock = threading.Lock()
+        self._live_future = None
         self._snapshot_armed = False
         self._ready = False
         self._tf_buffer = Buffer()
@@ -195,7 +198,11 @@ class LocalSceneNode(Node):
                 self._live_points = []
             self._scanning = bool(self.get_parameter('live_scan_scene').value)
         elif msg.data.startswith(('scan_finished', 'scan_failed')):
-            was_scanning, self._scanning = self._scanning, False
+            with self._live_lock:
+                was_scanning, self._scanning = self._scanning, False
+                # A live apply still on its way would land after the clear.
+                self._wait_for(self._live_future)
+                self._live_future = None
             if was_scanning and self.get_parameter('clear_after_scan').value:
                 self._call_empty(self._clear_octomap)
 
@@ -373,7 +380,12 @@ class LocalSceneNode(Node):
             return False
         future = self._apply_scene.call_async(ApplyPlanningScene.Request(scene=scene))
         if not wait:
-            return True
+            return future
+        return self._wait_for(future)
+
+    def _wait_for(self, future):
+        if future is None:
+            return False
         deadline = time.monotonic() + self._scene_update_timeout()
         while not future.done() and time.monotonic() < deadline:
             time.sleep(0.01)
@@ -395,7 +407,9 @@ class LocalSceneNode(Node):
             self._live_applied = now
             merged = voxel_downsample(np.vstack(self._live_points), leaf)
             self._live_points = [merged]
-        self._apply_octomap(merged, wait=False)
+        with self._live_lock:
+            if self._scanning:
+                self._live_future = self._apply_octomap(merged, wait=False) or None
 
     def _fall_back(self, target, error, response):
         """Republish the last scene built for the same tree; fail if there is none."""
