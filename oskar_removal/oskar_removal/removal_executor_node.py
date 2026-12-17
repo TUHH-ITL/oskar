@@ -134,6 +134,9 @@ class RemovalExecutorNode(Node):
         # When the arm is stuck for good, drive it back along everything it
         # did since the last stand-off it reached, up to this far, and go on.
         self.declare_parameter("recover_max_rad", 6.0)
+        # When that is not enough either, drive back along the path travelled
+        # since the sequence started, loops cut out, up to this many times.
+        self.declare_parameter("max_retreats", 0)
         # Extra MoveIt padding against the world for these links only; the
         # tool and wrist still have to get close to the flowers.
         self.declare_parameter("link_padding_links", [""])
@@ -166,6 +169,8 @@ class RemovalExecutorNode(Node):
         self._trail_lock = threading.Lock()
         self._trail = None  # joint positions passed during the current motion
         self._since_free = []  # joint positions since the last stand-off reached
+        self._since_start = []  # since the sequence started, loops cut out
+        self._joints_now = None
         self._trail_last = None
         self._joints = list(self.get_parameter("arm_joints").value)
         if self.get_parameter("retrace").value:
@@ -196,6 +201,7 @@ class RemovalExecutorNode(Node):
         if not all(j in index for j in self._joints):
             return
         q = np.array([msg.position[index[j]] for j in self._joints])
+        self._joints_now = q
         with self._trail_lock:
             if self._trail is None:
                 return
@@ -246,6 +252,25 @@ class RemovalExecutorNode(Node):
             self.get_logger().warn(f"retrace failed (error {code}: {detail})")
             return False
         self.get_logger().info("retrace done")
+        self._add_to_start_path([] if self._joints_now is None else [self._joints_now])
+        return True
+
+    def _add_to_start_path(self, trail):
+        self._since_start = cut_loops(self._since_start + list(trail),
+                                      float(self.get_parameter("retrace_step_rad").value))
+
+    def _retreat(self, goal_handle):
+        """Back along the path since the sequence started; True when the arm got there."""
+        if self._retreats >= int(self.get_parameter("max_retreats").value):
+            return False
+        self._retreats += 1
+        self.get_logger().warn("retreating to where the sequence started")
+        if self._joints_now is not None:
+            self._add_to_start_path([self._joints_now])
+        if not self._retrace(list(self._since_start), goal_handle, float("inf")):
+            return False
+        self._since_free = []
+        self._last_standoff = None
         return True
 
     def _recover(self, goal_handle):
@@ -273,6 +298,8 @@ class RemovalExecutorNode(Node):
         # sequence is a pose to back out from.
         self._last_standoff = None
         self._since_free = []  # the arm starts parked
+        self._since_start = [] if self._joints_now is None else [self._joints_now]
+        self._retreats = 0
         targets = goal.sequence.targets
         result = RemoveTargets.Result()
         feedback = RemoveTargets.Feedback()
@@ -302,6 +329,8 @@ class RemovalExecutorNode(Node):
             outcome.duration = (self.get_clock().now() - started).to_msg()
             result.results.append(outcome)
             if stop and self._recover(goal_handle):
+                stop = False
+            if stop and self._retreat(goal_handle):
                 stop = False
             if stop:
                 self.get_logger().warn(
@@ -409,6 +438,7 @@ class RemovalExecutorNode(Node):
         if trail:
             self._since_free = cut_loops(self._since_free + trail,
                                          float(self.get_parameter("retrace_step_rad").value))
+            self._add_to_start_path(trail)
         if response is None or not response.success:
             if trail and self._retrace(trail, goal_handle):
                 retract_to = None  # back where this motion started

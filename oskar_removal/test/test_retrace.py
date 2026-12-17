@@ -44,3 +44,13 @@ def test_cut_loops_drops_detours_that_came_back():
     e = np.array([0.0, 0.1])
     assert [p.tolist() for p in cut_loops([a, b, c, b, a, e], 0.02)] == [a.tolist(), e.tolist()]
     assert len(cut_loops([a, b, c, d], 0.02)) == 4
+
+
+def test_the_path_back_to_the_start_skips_the_detours():
+    from oskar_removal.removal_executor_node import cut_loops
+    out_and_back = [np.full(6, 0.01 * i) for i in range(30)] + [np.full(6, 0.01 * i) for i in range(29, 9, -1)]
+    detour = [np.full(6, 0.1) + np.eye(6)[0] * 0.01 * i for i in range(1, 20)]
+    path = cut_loops(out_and_back + detour, 0.02)
+    # Back at 0.10 before the detour; everything out past it is gone.
+    assert max(float(np.max(p)) for p in path) < 0.3
+    np.testing.assert_allclose(path[0], np.zeros(6))
