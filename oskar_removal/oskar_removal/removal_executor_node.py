@@ -102,7 +102,8 @@ def retrace_trajectory(trail, joints, speed, start_s=0.5):
         previous = q
         point = JointTrajectoryPoint()
         point.positions = [float(v) for v in q]
-        point.time_from_start = DurationMsg(sec=int(t), nanosec=int(round((t % 1.0) * 1e9)) % 10**9)
+        sec, nanosec = divmod(int(round(t * 1e9)), 10**9)
+        point.time_from_start = DurationMsg(sec=sec, nanosec=nanosec)
         trajectory.points.append(point)
     return trajectory
 

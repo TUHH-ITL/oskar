@@ -61,3 +61,12 @@ def test_per_link_padding_overrides_the_common_one():
     assert link_paddings(["a", "b"], 0.03, [0.0]) == [("a", 0.03), ("b", 0.03)]
     assert link_paddings(["a", "b"], 0.03, [0.05, 0.0]) == [("a", 0.05)]
     assert link_paddings(["a"], 0.0, [0.0]) == []
+
+
+def test_long_retrace_times_keep_increasing():
+    # 0.1 s steps: the float sum lands just under whole seconds.
+    trail = [np.full(6, 0.02 * i) for i in range(2000)]
+    trajectory = retrace_trajectory(trail, list("abcdef"), speed=0.2)
+    times = [p.time_from_start.sec + p.time_from_start.nanosec * 1e-9 for p in trajectory.points]
+    assert all(p.time_from_start.nanosec < 10**9 for p in trajectory.points)
+    assert np.all(np.diff(times) > 0)
