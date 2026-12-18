@@ -144,6 +144,9 @@ class RemovalExecutorNode(Node):
         # When that is not enough either, drive back along the path travelled
         # since the sequence started, loops cut out, up to this many times.
         self.declare_parameter("max_retreats", 0)
+        # At the end of a sequence, drive back along that path to where it started,
+        # so the park is planned from a pose clear of the tree.
+        self.declare_parameter("return_to_start", False)
         # Extra MoveIt padding against the world for these links only; the
         # tool and wrist still have to get close to the flowers.
         self.declare_parameter("link_padding_links", [""])
@@ -353,6 +356,11 @@ class RemovalExecutorNode(Node):
         # The park that follows is a joint move that knows nothing of the tree;
         # it should start outside the canopy.
         self._back_out(goal_handle, "sequence done")
+        if self.get_parameter("return_to_start").value and len(self._since_start) > 1:
+            if self._joints_now is not None:
+                self._add_to_start_path([self._joints_now])
+            self.get_logger().info("sequence done: returning to where it started")
+            self._retrace(list(self._since_start), goal_handle, float("inf"))
         if (targets and self.get_parameter("scene_for_park").value
                 and self.get_parameter("use_local_scene").value):
             self._prepare_scene(targets[min(index, len(targets) - 1)].candidate,
