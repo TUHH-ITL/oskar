@@ -320,6 +320,7 @@ class RemovalExecutorNode(Node):
                 outcome.success = True
                 outcome.failure_reason = RemovalResult.FAILURE_NONE
                 outcome.message = "removed" if not goal.dry_run else "reached (dry run)"
+                self.get_logger().info(f"candidate {target.candidate.id}: {outcome.message}")
             except StepFailed as failure:
                 outcome.success = False
                 outcome.failure_reason = failure.reason
