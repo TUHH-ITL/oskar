@@ -54,3 +54,10 @@ def test_the_path_back_to_the_start_skips_the_detours():
     # Back at 0.10 before the detour; everything out past it is gone.
     assert max(float(np.max(p)) for p in path) < 0.3
     np.testing.assert_allclose(path[0], np.zeros(6))
+
+
+def test_per_link_padding_overrides_the_common_one():
+    from oskar_removal.removal_executor_node import link_paddings
+    assert link_paddings(["a", "b"], 0.03, [0.0]) == [("a", 0.03), ("b", 0.03)]
+    assert link_paddings(["a", "b"], 0.03, [0.05, 0.0]) == [("a", 0.05)]
+    assert link_paddings(["a"], 0.0, [0.0]) == []

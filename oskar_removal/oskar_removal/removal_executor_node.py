@@ -85,6 +85,12 @@ def cut_loops(trail, step):
     return list(kept[:n])
 
 
+def link_paddings(links, padding, per_link):
+    """(link, padding) pairs above zero; per_link, when it has one value per link, wins."""
+    values = list(per_link) if len(per_link) == len(links) and any(per_link) else [padding] * len(links)
+    return [(name, float(pad)) for name, pad in zip(links, values) if pad > 0.0]
+
+
 def retrace_trajectory(trail, joints, speed, start_s=0.5):
     """trail (oldest first) driven backwards, no joint faster than speed."""
     trajectory = JointTrajectory()
@@ -142,6 +148,8 @@ class RemovalExecutorNode(Node):
         # tool and wrist still have to get close to the flowers.
         self.declare_parameter("link_padding_links", [""])
         self.declare_parameter("link_padding_m", 0.0)
+        # One value per link_padding_links entry; overrides link_padding_m.
+        self.declare_parameter("link_padding_per_link_m", [0.0])
         self.declare_parameter("arm_joints", [
             "shoulder_pan_joint", "shoulder_lift_joint", "elbow_joint",
             "wrist_1_joint", "wrist_2_joint", "wrist_3_joint"])
@@ -548,11 +556,12 @@ class RemovalExecutorNode(Node):
 
     def _apply_link_padding(self):
         links = [name for name in self.get_parameter("link_padding_links").value if name]
-        padding = float(self.get_parameter("link_padding_m").value)
-        if self._padding_applied or not links or padding <= 0.0:
+        paddings = link_paddings(links, float(self.get_parameter("link_padding_m").value),
+                                 self.get_parameter("link_padding_per_link_m").value)
+        if self._padding_applied or not paddings:
             return
         scene = PlanningScene(is_diff=True)
-        scene.link_padding = [LinkPadding(link_name=name, padding=padding) for name in links]
+        scene.link_padding = [LinkPadding(link_name=name, padding=pad) for name, pad in paddings]
         if not self._apply_scene.wait_for_service(timeout_sec=5.0):
             self.get_logger().warn("/apply_planning_scene is unavailable; links not padded")
             return
@@ -562,7 +571,8 @@ class RemovalExecutorNode(Node):
             time.sleep(0.02)
         if future.done() and future.result() is not None and future.result().success:
             self._padding_applied = True
-            self.get_logger().info(f"padded {', '.join(links)} by {padding:.3f} m")
+            self.get_logger().info("padded " + ", ".join(f"{name} by {pad:.3f} m"
+                                                         for name, pad in paddings))
         else:
             self.get_logger().warn("link padding was not applied")
 
