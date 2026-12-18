@@ -73,15 +73,16 @@ def trail_end(trail, max_rad):
 def cut_loops(trail, step):
     """trail without the detours that came back to where they started: each
     position close to an earlier one drops everything between them."""
-    kept = []
+    kept = np.empty((len(trail), len(trail[0]) if len(trail) else 0))
+    n = 0
     for p in trail:
-        for i, q in enumerate(kept):
-            if float(np.max(np.abs(p - q))) < step:
-                del kept[i + 1:]
-                break
+        close = np.flatnonzero(np.max(np.abs(kept[:n] - p), axis=1) < step) if n else []
+        if len(close):
+            n = int(close[0]) + 1
         else:
-            kept.append(p)
-    return kept
+            kept[n] = p
+            n += 1
+    return list(kept[:n])
 
 
 def retrace_trajectory(trail, joints, speed, start_s=0.5):
