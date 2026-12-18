@@ -272,6 +272,12 @@ class RemovalExecutorNode(Node):
         self._since_start = cut_loops(self._since_start + list(trail),
                                       float(self.get_parameter("retrace_step_rad").value))
 
+    def _back_at_start(self):
+        # The way back is not a path to retrace again; the start is one step away.
+        self._since_start = self._since_start[:1]
+        if self._joints_now is not None:
+            self._add_to_start_path([self._joints_now])
+
     def _retreat(self, goal_handle):
         """Back along the path since the sequence started; True when the arm got there."""
         if self._retreats >= int(self.get_parameter("max_retreats").value):
@@ -282,6 +288,7 @@ class RemovalExecutorNode(Node):
             self._add_to_start_path([self._joints_now])
         if not self._retrace(list(self._since_start), goal_handle, float("inf")):
             return False
+        self._back_at_start()
         self._since_free = []
         self._last_standoff = None
         return True
@@ -361,7 +368,8 @@ class RemovalExecutorNode(Node):
             if self._joints_now is not None:
                 self._add_to_start_path([self._joints_now])
             self.get_logger().info("sequence done: returning to where it started")
-            self._retrace(list(self._since_start), goal_handle, float("inf"))
+            if self._retrace(list(self._since_start), goal_handle, float("inf")):
+                self._back_at_start()
         if (targets and self.get_parameter("scene_for_park").value
                 and self.get_parameter("use_local_scene").value):
             self._prepare_scene(targets[min(index, len(targets) - 1)].candidate,
