@@ -257,7 +257,8 @@ class RemovalExecutorNode(Node):
         if remote is None or not remote.accepted:
             self.get_logger().warn("retrace: goal not accepted")
             return False
-        outcome = self._wait(remote.get_result_async(), goal_handle, remote)
+        outcome = self._wait(remote.get_result_async(), goal_handle, remote,
+                             extra_s=t.sec + t.nanosec * 1e-9)
         code = None if outcome is None else outcome.result.error_code
         if code != FollowJointTrajectory.Result.SUCCESSFUL:
             detail = "timed out" if outcome is None else outcome.result.error_string
@@ -511,10 +512,14 @@ class RemovalExecutorNode(Node):
         outcome = self._wait(remote.get_result_async(), goal_handle, remote)
         return None if outcome is None else outcome.result
 
-    def _wait(self, future, goal_handle, remote=None):
-        deadline = time.monotonic() + self.get_parameter("step_timeout_s").value
+    def _now_s(self):
+        return self.get_clock().now().nanoseconds * 1e-9
+
+    def _wait(self, future, goal_handle, remote=None, extra_s=0.0):
+        # On the node's clock: in simulation that runs slower than the wall.
+        deadline = self._now_s() + self.get_parameter("step_timeout_s").value + extra_s
         while not future.done():
-            if goal_handle.is_cancel_requested or time.monotonic() > deadline:
+            if goal_handle.is_cancel_requested or self._now_s() > deadline:
                 if remote is not None:
                     # The next goal must not reach move_group before this one
                     # has wound down; it aborts on the overlap.
