@@ -105,13 +105,6 @@ def turned_about(position, quaternion, centre, local_axis, angle):
     return moved, quaternion_from_matrix(turn @ R)
 
 
-def closer_to(position, centre, distance):
-    """The point `distance` from `centre` on the line towards `position`."""
-    centre = np.asarray(centre, dtype=float)
-    offset = np.asarray(position, dtype=float) - centre
-    return centre + offset * (distance / np.linalg.norm(offset))
-
-
 def standoff_turns(rolls_deg, tilts_deg):
     """(tool axis, radians) to try after the plain stand-off: rolls about +Z,
     then tilts about +X and +Y, each both ways."""

@@ -44,9 +44,3 @@ def test_axis_falls_back_to_away_from_the_trunk():
     assert np.allclose(approach_axis([1, 0, 2], [0, 0, 3]), [0, 0, 1])
     with pytest.raises(ValueError):
         approach_axis([0, 0, 2], [0, 0, 0], trunk_xy=(0, 0))
-
-
-def test_closer_to_keeps_the_line_to_the_centre():
-    from oskar_removal.approach import closer_to
-    point = closer_to([0.0, 0.3, 0.4], [0.0, 0.0, 0.0], 0.05)
-    np.testing.assert_allclose(point, [0.0, 0.03, 0.04])
