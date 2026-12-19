@@ -29,7 +29,7 @@ from std_srvs.srv import Trigger
 from oskar_msgs.action import ExecuteApproach, RemoveTargets
 from oskar_msgs.msg import ThinningCandidate, RemovalResult
 from oskar_msgs.srv import SetToolState
-from oskar_removal.approach import standoff_turns, turned_about
+from oskar_removal.approach import closer_to, standoff_turns, turned_about
 from oskar_removal.conversions import backed_off, pose_from, position_of, quaternion_of, stamped
 
 
@@ -131,6 +131,8 @@ class RemovalExecutorNode(Node):
         # object: rolled about its axis, then tilted; each moves the wrist.
         self.declare_parameter("standoff_rolls_deg", [0.0])
         self.declare_parameter("standoff_tilts_deg", [0.0])
+        # Then plain stand-offs this close to the object (m); 0 is off.
+        self.declare_parameter("standoff_closer_m", [0.0])
         # After a motion fails part-way, drive the arm back along the joint
         # positions it passed through, to where that motion started: the way
         # in was free, so it is the likeliest way out of wood it wedged in.
@@ -465,27 +467,33 @@ class RemovalExecutorNode(Node):
                    RemovalResult.FAILURE_COLLISION, retract_to=approach)
 
     def _reach_standoff(self, approach, target_position, goal_handle, rescan):
-        """Move to the stand-off; where no plan is found, to one turned about the target."""
+        """Move to the stand-off; where no plan is found, to one turned about the
+        target, then to plain ones closer to it."""
         turns = standoff_turns(
             [a for a in self.get_parameter("standoff_rolls_deg").value if a],
             [a for a in self.get_parameter("standoff_tilts_deg").value if a])
-        pose = approach
-        for attempt in range(len(turns) + 1):
+        poses = [approach]
+        for axis, angle in turns:
+            position, q = turned_about(position_of(approach.pose), quaternion_of(approach.pose),
+                                       target_position, axis, angle)
+            poses.append(stamped(pose_from(position, q), approach.header))
+        for distance in self.get_parameter("standoff_closer_m").value:
+            if distance > 0.0:
+                position = closer_to(position_of(approach.pose), target_position, distance)
+                poses.append(stamped(pose_from(position, quaternion_of(approach.pose)),
+                                     approach.header))
+        for attempt, pose in enumerate(poses):
             try:
                 self._move(pose, ExecuteApproach.Goal.MOTION_PLAN, goal_handle,
                            RemovalResult.FAILURE_PLANNING, back_out=True,
                            after_back_out=rescan)
                 if attempt:
-                    self.get_logger().info(f"stand-off reached turned, try {attempt + 1}")
+                    self.get_logger().info(f"stand-off reached on try {attempt + 1} "
+                                           f"of {len(poses)}")
                 return pose
             except StepFailed as failure:
-                if not failure.unplanned or attempt == len(turns):
+                if not failure.unplanned or attempt == len(poses) - 1:
                     raise
-            axis, angle = turns[attempt]
-            position, q = turned_about(position_of(approach.pose), quaternion_of(approach.pose),
-                                       target_position, axis, angle)
-            pose = stamped(pose_from(position, q), approach.header)
-        return pose
 
     def _retract(self, goal_handle, feedback, approach):
         self._status(goal_handle, feedback, "retracting")
