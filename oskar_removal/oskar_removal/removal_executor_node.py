@@ -34,12 +34,14 @@ from oskar_removal.conversions import backed_off, pose_from, position_of, quater
 
 
 class StepFailed(Exception):
-    def __init__(self, reason, message, stop=False, unplanned=False):
+    def __init__(self, reason, message, stop=False, unplanned=False, blocked=False):
         super().__init__(message)
         self.reason = reason
         self.stop = stop
         # No plan was found, so the arm has not moved.
         self.unplanned = unplanned
+        # The straight line to the target runs into the scene.
+        self.blocked = blocked
 
 
 APPROACH_FAILURES = {
@@ -153,6 +155,9 @@ class RemovalExecutorNode(Node):
         self.declare_parameter("return_to_start", False)
         # Extra MoveIt padding against the world for these links only; the
         # tool and wrist still have to get close to the flowers.
+        # Where the straight line from the stand-off is blocked, try stand-offs
+        # tilted about the target by these angles (each both ways, about two axes).
+        self.declare_parameter("blocked_approach_tilts_deg", [0.0])
         self.declare_parameter("link_padding_links", [""])
         self.declare_parameter("link_padding_m", 0.0)
         # One value per link_padding_links entry; overrides link_padding_m.
@@ -405,13 +410,49 @@ class RemovalExecutorNode(Node):
             rescan()
 
         self._status(goal_handle, feedback, "moving to stand-off")
-        approach = self._reach_standoff(approach, position_of(target.candidate.pose.pose),
-                                        goal_handle, rescan)
+        target_position = position_of(target.candidate.pose.pose)
+        approach = self._reach_standoff(approach, target_position, goal_handle, rescan)
+        tilts = standoff_turns(
+            [], [a for a in self.get_parameter("blocked_approach_tilts_deg").value if a])
+        first = approach
+        for attempt in range(len(tilts) + 1):
+            if attempt:
+                axis, angle = tilts[attempt - 1]
+                position, q = turned_about(position_of(first.pose), quaternion_of(first.pose),
+                                           target_position, axis, angle)
+                approach = stamped(pose_from(position, q), first.header)
+                try:
+                    self._move(approach, ExecuteApproach.Goal.MOTION_PLAN, goal_handle,
+                               RemovalResult.FAILURE_PLANNING, back_out=True,
+                               after_back_out=rescan)
+                except StepFailed as failure:
+                    if failure.unplanned and attempt < len(tilts):
+                        continue
+                    raise
+            self._last_standoff = approach
+            self._since_free = []
+            try:
+                self._approach(goal, target, goal_handle, feedback, approach)
+                break
+            except StepFailed as failure:
+                if not failure.blocked or attempt == len(tilts):
+                    raise
+                self.get_logger().info(f"approach blocked; trying a tilted stand-off "
+                                       f"({attempt + 1} of {len(tilts)})")
+
+        if not goal.dry_run:
+            self._status(goal_handle, feedback, "removing")
+            try:
+                self._tool_command(SetToolState.Request.CMD_REMOVE)
+            finally:
+                self._retract(goal_handle, feedback, approach)
+        else:
+            self._retract(goal_handle, feedback, approach)
+
+    def _approach(self, goal, target, goal_handle, feedback, approach):
+        """Local scene, then straight in from the stand-off to the target."""
         contact = stamped(pose_from(position_of(target.candidate.pose.pose),
                                     quaternion_of(approach.pose)), approach.header)
-        self._last_standoff = approach
-        self._since_free = []
-
         if self.get_parameter("use_local_scene").value:
             self._status(goal_handle, feedback, "building local scene")
             self._build_scene(target.candidate)
@@ -422,15 +463,6 @@ class RemovalExecutorNode(Node):
         self._status(goal_handle, feedback, "approaching")
         self._move(contact, ExecuteApproach.Goal.MOTION_LINEAR, goal_handle,
                    RemovalResult.FAILURE_COLLISION, retract_to=approach)
-
-        if not goal.dry_run:
-            self._status(goal_handle, feedback, "removing")
-            try:
-                self._tool_command(SetToolState.Request.CMD_REMOVE)
-            finally:
-                self._retract(goal_handle, feedback, approach)
-        else:
-            self._retract(goal_handle, feedback, approach)
 
     def _reach_standoff(self, approach, target_position, goal_handle, rescan):
         """Move to the stand-off; where no plan is found, to one turned about the target."""
@@ -490,8 +522,10 @@ class RemovalExecutorNode(Node):
                 # A partial linear approach leaves the tool in the canopy.
                 self._move(retract_to, ExecuteApproach.Goal.MOTION_LINEAR, goal_handle,
                            RemovalResult.FAILURE_PLANNING)
-            raise StepFailed(APPROACH_FAILURES.get(response.error_code, failure),
-                             response.message, unplanned=response.moveit_error_code in UNPLANNED)
+            raise StepFailed(
+                APPROACH_FAILURES.get(response.error_code, failure), response.message,
+                unplanned=response.moveit_error_code in UNPLANNED,
+                blocked=response.error_code == ExecuteApproach.Result.ERROR_CARTESIAN_INCOMPLETE)
 
     def _back_out(self, goal_handle, reason):
         """Clear the local scene and pull the tool back from the last stand-off.
