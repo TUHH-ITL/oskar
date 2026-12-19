@@ -432,7 +432,7 @@ class RemovalExecutorNode(Node):
             self._last_standoff = approach
             self._since_free = []
             try:
-                self._approach(goal, target, goal_handle, feedback, approach)
+                self._go_in(goal, target, goal_handle, feedback, approach)
                 break
             except StepFailed as failure:
                 if not failure.blocked or attempt == len(tilts):
@@ -449,7 +449,7 @@ class RemovalExecutorNode(Node):
         else:
             self._retract(goal_handle, feedback, approach)
 
-    def _approach(self, goal, target, goal_handle, feedback, approach):
+    def _go_in(self, goal, target, goal_handle, feedback, approach):
         """Local scene, then straight in from the stand-off to the target."""
         contact = stamped(pose_from(position_of(target.candidate.pose.pose),
                                     quaternion_of(approach.pose)), approach.header)
