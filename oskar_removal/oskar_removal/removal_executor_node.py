@@ -15,6 +15,7 @@ import numpy as np
 import rclpy
 from builtin_interfaces.msg import Duration as DurationMsg
 from control_msgs.action import FollowJointTrajectory
+from control_msgs.msg import JointTolerance
 from rclpy.action import ActionClient, ActionServer, CancelResponse, GoalResponse
 from rclpy.callback_groups import ReentrantCallbackGroup
 from rclpy.executors import MultiThreadedExecutor
@@ -139,6 +140,10 @@ class RemovalExecutorNode(Node):
                                "/ur_manipulator_controller/follow_joint_trajectory")
         self.declare_parameter("retrace_step_rad", 0.02)
         self.declare_parameter("retrace_speed_rad_s", 0.2)
+        # A retrace only has to get the arm back out of the wood; where > 0, end it
+        # this close (rad) and this late (s) instead of the controller's defaults.
+        self.declare_parameter("retrace_goal_tolerance_rad", 0.0)
+        self.declare_parameter("retrace_goal_time_s", 0.0)
         # Only the end of the trail: the wedge is where the motion stopped.
         self.declare_parameter("retrace_max_rad", 0.5)
         # When the arm is stuck for good, drive it back along everything it
@@ -259,6 +264,15 @@ class RemovalExecutorNode(Node):
         goal = FollowJointTrajectory.Goal()
         goal.trajectory = retrace_trajectory(
             trail, self._joints, float(self.get_parameter("retrace_speed_rad_s").value))
+        tolerance = float(self.get_parameter("retrace_goal_tolerance_rad").value)
+        if tolerance > 0.0:
+            # velocity -1: no stopped check; an arm pressed on wood keeps shaking.
+            goal.goal_tolerance = [JointTolerance(name=name, position=tolerance, velocity=-1.0)
+                                   for name in self._joints]
+        late = float(self.get_parameter("retrace_goal_time_s").value)
+        if late > 0.0:
+            sec, nanosec = divmod(int(round(late * 1e9)), 10**9)
+            goal.goal_time_tolerance = DurationMsg(sec=sec, nanosec=nanosec)
         t = goal.trajectory.points[-1].time_from_start
         self.get_logger().warn(f"retracing {len(goal.trajectory.points)} joint positions "
                                f"over {t.sec + t.nanosec * 1e-9:.1f} s")
