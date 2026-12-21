@@ -297,6 +297,8 @@ class LocalSceneNode(Node):
                     or self.get_parameter('remember_all_views').value):
                 # Earlier views go first so the current ones ray-trace over them.
                 transformed_views.insert(0, self._recalled_view(views[-1], target_point, target))
+                if self.get_parameter('remember_all_views').value:
+                    self._publish_wood()
                 if not self.get_parameter('remember_all_views').value:
                     self._remember(views, target)
             transformed_views = [view for view in transformed_views if len(view[0])]

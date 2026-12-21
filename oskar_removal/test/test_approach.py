@@ -63,3 +63,17 @@ def test_clearest_axes_keeps_a_free_view_axis():
     best, hits = clearest_axes([0, 0, 0], [0, 0, 1], behind, 45.0, 15.0, 0.03, 0.4, 0.06)[0]
     np.testing.assert_allclose(best, [0, 0, 1], atol=1e-9)
     assert hits == 0
+
+
+def test_along_tool_points_the_candidate_axis_back_at_the_tool():
+    from geometry_msgs.msg import PoseStamped
+    from oskar_msgs.msg import ThinningCandidate
+    from oskar_removal.approach import approach_pose, matrix_from_quaternion
+    from oskar_removal.conversions import pose_from, quaternion_of
+    from oskar_removal.removal_executor_node import along_tool
+    axis = np.array([0.0, 0.6, 0.8])
+    tip, q = approach_pose([1.0, 2.0, 3.0], axis, 0.1)
+    approach = PoseStamped(pose=pose_from(tip, q))
+    turned = along_tool(ThinningCandidate(), approach)
+    np.testing.assert_allclose(
+        matrix_from_quaternion(quaternion_of(turned.pose.pose))[:, 2], axis, atol=1e-9)
