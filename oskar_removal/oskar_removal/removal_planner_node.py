@@ -27,6 +27,7 @@ from rclpy.node import Node
 from rclpy.qos import DurabilityPolicy, QoSProfile
 from rclpy.time import Time
 from sensor_msgs.msg import PointCloud2
+from std_msgs.msg import String
 from tf2_geometry_msgs import do_transform_pose_stamped
 from tf2_sensor_msgs.tf2_sensor_msgs import transform_points as transform_cloud_points
 
@@ -68,6 +69,9 @@ class RemovalPlannerNode(Node):
         # Unreachable axes are skipped; at most this many are tried per candidate.
         self.declare_parameter("approach_axis_tries", 3)
         self.declare_parameter("wood_topic", "/scene/wood_memory")
+        self.declare_parameter("scan_event_topic", "/perception/scan_event")
+        # The wood comes when the scan ends, as the plan is asked for; wait this long.
+        self.declare_parameter("wood_wait_s", 10.0)
 
         self._callbacks = ReentrantCallbackGroup()
         self._tf_buffer = tf2_ros.Buffer()
@@ -81,6 +85,8 @@ class RemovalPlannerNode(Node):
                 PointCloud2, self._param("wood_topic"), self._on_wood,
                 QoSProfile(depth=1, durability=DurabilityPolicy.TRANSIENT_LOCAL),
                 callback_group=self._callbacks)
+            self.create_subscription(String, self._param("scan_event_topic"), self._on_scan_event,
+                                     10, callback_group=self._callbacks)
 
         self.create_service(ComputeApproachPose, "compute_approach_pose",
                             self._compute_approach_pose, callback_group=self._callbacks)
@@ -96,11 +102,22 @@ class RemovalPlannerNode(Node):
         with self._wood_lock:
             self._wood = cloud
 
+    def _on_scan_event(self, msg):
+        if msg.data.startswith("scan_started"):
+            with self._wood_lock:
+                self._wood = None  # the last stop's; the new one comes when this scan ends
+
     def _wood_in(self, frame):
         """The latest mapped wood, in `frame`; empty if there is none."""
-        with self._wood_lock:
-            cloud = self._wood
+        deadline = time.monotonic() + float(self._param("wood_wait_s"))
+        while True:
+            with self._wood_lock:
+                cloud = self._wood
+            if cloud is not None or time.monotonic() > deadline:
+                break
+            time.sleep(0.05)
         if cloud is None:
+            self.get_logger().warn("no remembered wood; approaching along the view axes")
             return np.zeros((0, 3))
         points = cloud_to_points(cloud)
         if cloud.header.frame_id != frame and len(points):
