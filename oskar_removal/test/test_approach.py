@@ -44,3 +44,22 @@ def test_axis_falls_back_to_away_from_the_trunk():
     assert np.allclose(approach_axis([1, 0, 2], [0, 0, 3]), [0, 0, 1])
     with pytest.raises(ValueError):
         approach_axis([0, 0, 2], [0, 0, 0], trunk_xy=(0, 0))
+
+
+def test_clearest_axes_turns_away_from_a_branch_in_front():
+    from oskar_removal.approach import clearest_axes
+    # A branch along X, 0.15 m in front of the flower on the view axis (+Z).
+    branch = np.array([[x, 0.0, 0.15] for x in np.linspace(-0.3, 0.3, 61)])
+    ranked = clearest_axes([0, 0, 0], [0, 0, 1], branch, 45.0, 15.0, 0.03, 0.4, 0.06)
+    best, hits = ranked[0]
+    assert hits == 0
+    # Away from the branch means tilted about X, towards +-Y.
+    assert abs(best[1]) > 0.2 and abs(best[0]) < 1e-9 + abs(best[1])
+
+
+def test_clearest_axes_keeps_a_free_view_axis():
+    from oskar_removal.approach import clearest_axes
+    behind = np.array([[0.0, 0.0, -0.1]])
+    best, hits = clearest_axes([0, 0, 0], [0, 0, 1], behind, 45.0, 15.0, 0.03, 0.4, 0.06)[0]
+    np.testing.assert_allclose(best, [0, 0, 1], atol=1e-9)
+    assert hits == 0

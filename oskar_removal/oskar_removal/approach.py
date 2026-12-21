@@ -113,3 +113,37 @@ def standoff_turns(rolls_deg, tilts_deg):
         for axis in ((1.0, 0.0, 0.0), (0.0, 1.0, 0.0)):
             turns += [(axis, np.radians(a)), (axis, -np.radians(a))]
     return turns
+
+
+def axes_around(axis, max_tilt_deg, step_deg, azimuths=8):
+    """The axis, then axes tilted from it in rings of step_deg up to max_tilt_deg."""
+    frame = frame_with_z(axis)
+    axes = [frame[:, 2]]
+    tilt = step_deg
+    while step_deg > 0 and tilt <= max_tilt_deg + 1e-9:
+        t = np.radians(tilt)
+        for k in range(azimuths):
+            a = 2.0 * np.pi * k / azimuths
+            local = np.array([np.sin(t) * np.cos(a), np.sin(t) * np.sin(a), np.cos(t)])
+            axes.append(frame @ local)
+        tilt += step_deg
+    return np.array(axes)
+
+
+def corridor_hits(position, axis, wood, near, reach, radius):
+    """Wood points within `radius` of the segment from `near` to `reach` along the axis."""
+    if not len(wood):
+        return 0
+    offset = np.asarray(wood, dtype=float) - np.asarray(position, dtype=float)
+    along = offset @ axis
+    inside = (along >= near) & (along <= reach)
+    off_axis = offset[inside] - np.outer(along[inside], axis)
+    return int(np.count_nonzero(np.einsum("ij,ij->i", off_axis, off_axis) < radius * radius))
+
+
+def clearest_axes(position, axis, wood, max_tilt_deg, step_deg, near, reach, radius):
+    """Axes around the view axis, fewest wood points in their corridor first, then least tilted."""
+    axes = axes_around(axis, max_tilt_deg, step_deg)
+    hits = [corridor_hits(position, a, wood, near, reach, radius) for a in axes]
+    order = sorted(range(len(axes)), key=lambda i: (hits[i], i))
+    return [(axes[i], hits[i]) for i in order]

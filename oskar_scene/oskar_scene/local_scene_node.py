@@ -16,6 +16,7 @@ from rclpy.duration import Duration
 from rclpy.callback_groups import MutuallyExclusiveCallbackGroup, ReentrantCallbackGroup
 from rclpy.executors import MultiThreadedExecutor
 from rclpy.node import Node
+from rclpy.qos import DurabilityPolicy, QoSProfile
 from rclpy.time import Time
 from sensor_msgs.msg import PointCloud2
 from std_msgs.msg import Bool, String, UInt32
@@ -124,6 +125,10 @@ class LocalSceneNode(Node):
         self._arrival_ready_pub = self.create_publisher(Bool, 'arrival_ready', 1)
         self._ready_pub = self.create_publisher(Bool, 'ready', 1)
         self._view_count_pub = self.create_publisher(UInt32, 'view_count', 1)
+        # With remember_all_views: the remembered wood when a scan ends, for the planner.
+        self._wood_pub = self.create_publisher(
+            PointCloud2, 'wood_memory',
+            QoSProfile(depth=1, durability=DurabilityPolicy.TRANSIENT_LOCAL))
         self.create_subscription(
             PointCloud2, 'input_cloud', self._on_cloud, 10,
             callback_group=self._callbacks)
@@ -205,6 +210,17 @@ class LocalSceneNode(Node):
                 self._live_future = None
             if was_scanning and self.get_parameter('clear_after_scan').value:
                 self._call_empty(self._clear_octomap)
+            if self.get_parameter('remember_all_views').value:
+                self._publish_wood()
+
+    def _publish_wood(self):
+        frame = str(self.get_parameter('memory_frame').value)
+        with self._lock:
+            if self._streamed:
+                self._flush_streamed(frame)
+            _, memory_frame, memory = self._memory
+        self._wood_pub.publish(points_to_cloud(
+            memory, memory_frame or frame, self.get_clock().now().to_msg()))
 
     def _on_known_objects(self, msg):
         frame = None

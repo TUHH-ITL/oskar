@@ -10,6 +10,8 @@ caller keeps it and decides again, so the limit is met with objects the arm can
 actually reach.
 """
 
+import copy
+import threading
 import time
 
 import numpy as np
@@ -22,15 +24,21 @@ from rclpy.callback_groups import ReentrantCallbackGroup
 from rclpy.duration import Duration
 from rclpy.executors import MultiThreadedExecutor
 from rclpy.node import Node
+from rclpy.qos import DurabilityPolicy, QoSProfile
 from rclpy.time import Time
+from sensor_msgs.msg import PointCloud2
 from tf2_geometry_msgs import do_transform_pose_stamped
+from tf2_sensor_msgs.tf2_sensor_msgs import transform_points as transform_cloud_points
 
 from oskar_msgs.action import PlanRemovalSequence
 from oskar_msgs.msg import RemovalTarget
 from oskar_msgs.srv import ComputeApproachPose
-from oskar_removal.approach import approach_pose, matrix_from_quaternion, tip_to_link
+from oskar_removal.approach import (
+    approach_pose, clearest_axes, frame_with_z, matrix_from_quaternion, quaternion_from_matrix,
+    tip_to_link)
 from oskar_removal.conversions import pose_from, position_of, quaternion_of, stamped
 from oskar_removal.ordering import order_nearest_neighbour
+from oskar_scene.point_cloud import cloud_to_points
 
 
 class RemovalPlannerNode(Node):
@@ -49,12 +57,30 @@ class RemovalPlannerNode(Node):
         # pose is out of reach; a rejected candidate stays on the tree for good.
         self.declare_parameter("ik_attempts", 3)
         self.declare_parameter("service_timeout_s", 5.0)
+        # Approach along the axis, within approach_max_tilt_deg of the view axis,
+        # whose corridor (approach_near_m to approach_reach_m out, approach_clearance_m
+        # around it) holds the fewest mapped wood points; 0 keeps the view axis.
+        self.declare_parameter("approach_max_tilt_deg", 0.0)
+        self.declare_parameter("approach_tilt_step_deg", 15.0)
+        self.declare_parameter("approach_near_m", 0.03)
+        self.declare_parameter("approach_reach_m", 0.45)
+        self.declare_parameter("approach_clearance_m", 0.06)
+        # Unreachable axes are skipped; at most this many are tried per candidate.
+        self.declare_parameter("approach_axis_tries", 3)
+        self.declare_parameter("wood_topic", "/scene/wood_memory")
 
         self._callbacks = ReentrantCallbackGroup()
         self._tf_buffer = tf2_ros.Buffer()
         self._tf_listener = tf2_ros.TransformListener(self._tf_buffer, self, spin_thread=False)
         self._ik = self.create_client(GetPositionIK, "/compute_ik",
                                       callback_group=self._callbacks)
+        self._wood_lock = threading.Lock()
+        self._wood = None
+        if self._param("approach_max_tilt_deg") > 0.0:
+            self.create_subscription(
+                PointCloud2, self._param("wood_topic"), self._on_wood,
+                QoSProfile(depth=1, durability=DurabilityPolicy.TRANSIENT_LOCAL),
+                callback_group=self._callbacks)
 
         self.create_service(ComputeApproachPose, "compute_approach_pose",
                             self._compute_approach_pose, callback_group=self._callbacks)
@@ -65,6 +91,48 @@ class RemovalPlannerNode(Node):
 
     def _param(self, name):
         return self.get_parameter(name).value
+
+    def _on_wood(self, cloud):
+        with self._wood_lock:
+            self._wood = cloud
+
+    def _wood_in(self, frame):
+        """The latest mapped wood, in `frame`; empty if there is none."""
+        with self._wood_lock:
+            cloud = self._wood
+        if cloud is None:
+            return np.zeros((0, 3))
+        points = cloud_to_points(cloud)
+        if cloud.header.frame_id != frame and len(points):
+            try:
+                transform = self._tf_buffer.lookup_transform(
+                    frame, cloud.header.frame_id, Time(), timeout=Duration(seconds=1.0))
+            except tf2_ros.TransformException as exc:
+                self.get_logger().warn(f"wood not usable for approach axes: {exc}")
+                return np.zeros((0, 3))
+            points = transform_cloud_points(points, transform.transform)
+        return points
+
+    def _axes(self, candidate, wood):
+        """Approach axes to try for the candidate, best first."""
+        view = matrix_from_quaternion(quaternion_of(candidate.pose.pose))[:, 2]
+        if self._param("approach_max_tilt_deg") <= 0.0 or not len(wood):
+            return [view]
+        ranked = clearest_axes(
+            position_of(candidate.pose.pose), view, wood,
+            self._param("approach_max_tilt_deg"), self._param("approach_tilt_step_deg"),
+            self._param("approach_near_m"), self._param("approach_reach_m"),
+            self._param("approach_clearance_m"))
+        return [axis for axis, _ in ranked[:max(1, int(self._param("approach_axis_tries")))]]
+
+    @staticmethod
+    def _with_axis(candidate, axis):
+        """The candidate with its +Z (approach axis) set to axis."""
+        turned = copy.deepcopy(candidate)
+        x, y, z, w = quaternion_from_matrix(frame_with_z(axis))
+        q = turned.pose.pose.orientation
+        q.x, q.y, q.z, q.w = float(x), float(y), float(z), float(w)
+        return turned
 
     # --- ComputeApproachPose --------------------------------------------------
 
@@ -109,6 +177,8 @@ class RemovalPlannerNode(Node):
             goal_handle.abort()
             return result
 
+        wood = self._wood_in(goal.candidates.header.frame_id)
+        turned = 0
         feedback = PlanRemovalSequence.Feedback()
         feedback.total = len(order)
         for i in order:
@@ -116,16 +186,26 @@ class RemovalPlannerNode(Node):
                 goal_handle.canceled()
                 result.message = "cancelled"
                 return result
-            c = candidates[i]
-            tip, q = self._approach(c, standoff)
-            target = RemovalTarget()
-            target.candidate = c
-            target.approach_pose = stamped(pose_from(tip, q), c.pose.header)
-            target.approach_distance = float(standoff)
-            contact = stamped(pose_from(position_of(c.pose.pose), q), c.pose.header)
-            if check and not (self._reachable(target.approach_pose)
-                              and self._reachable(contact)):
-                result.rejected_ids.append(c.id)
+            target = None
+            axes = self._axes(candidates[i], wood)
+            for axis in axes:
+                c = (self._with_axis(candidates[i], axis)
+                     if self._param("approach_max_tilt_deg") > 0.0 else candidates[i])
+                tip, q = self._approach(c, standoff)
+                option = RemovalTarget()
+                option.candidate = c
+                option.approach_pose = stamped(pose_from(tip, q), c.pose.header)
+                option.approach_distance = float(standoff)
+                contact = stamped(pose_from(position_of(c.pose.pose), q), c.pose.header)
+                if not check or (self._reachable(option.approach_pose)
+                                 and self._reachable(contact)):
+                    target = option
+                    turned += int(not np.allclose(
+                        axis, matrix_from_quaternion(
+                            quaternion_of(candidates[i].pose.pose))[:, 2], atol=1e-6))
+                    break
+            if target is None:
+                result.rejected_ids.append(candidates[i].id)
                 feedback.rejected += 1
             else:
                 result.sequence.targets.append(target)
@@ -135,6 +215,8 @@ class RemovalPlannerNode(Node):
         result.success = True
         result.message = (f"{len(result.sequence.targets)} planned, "
                           f"{len(result.rejected_ids)} unreachable")
+        if self._param("approach_max_tilt_deg") > 0.0:
+            result.message += f", {turned} approached off the view axis ({len(wood)} wood points)"
         self.get_logger().info(
             f"tree {goal.candidates.tree_id}: removal sequence, {result.message}")
         goal_handle.succeed()
