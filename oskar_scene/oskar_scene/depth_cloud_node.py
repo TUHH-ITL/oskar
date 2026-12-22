@@ -18,7 +18,7 @@ from rclpy.node import Node
 from rclpy.qos import QoSProfile, ReliabilityPolicy
 from sensor_msgs.msg import CameraInfo, Image, PointCloud2
 
-from oskar_scene.filters import depth_to_points
+from oskar_scene.filters import depth_to_points, filled_depths, wood_chord_m
 from oskar_scene.point_cloud import points_to_cloud
 
 
@@ -36,6 +36,12 @@ class DepthCloudNode(Node):
         self.declare_parameter('seen_cloud_topic', '')
         # Depth frames kept while their mask is on its way.
         self.declare_parameter('max_pending', 30)
+        # With a mask: fill round branches behind their seen surface, in steps of
+        # wood_fill_step_m up to wood_fill_max_m deep; 0 is off.
+        self.declare_parameter('wood_fill_max_m', 0.0)
+        self.declare_parameter('wood_fill_step_m', 0.02)
+        # Image scale the branch widths are measured at.
+        self.declare_parameter('wood_fill_scale', 0.25)
 
         self._bridge = CvBridge()
         self._info = None
@@ -113,13 +119,25 @@ class DepthCloudNode(Node):
             if self._seen_pub is not None:
                 self._seen_pub.publish(self._cloud(depth, msg))
             depth = np.where(keep, depth, np.nan)
+            limit = float(self.get_parameter('wood_fill_max_m').value)
+            if limit > 0.0:
+                chord = wood_chord_m(keep, depth, self._info.k[0],
+                                     float(self.get_parameter('wood_fill_scale').value))
+                layers = filled_depths(depth, chord,
+                                       float(self.get_parameter('wood_fill_step_m').value), limit)
+                self._pub.publish(self._cloud(depth, msg, layers))
+                return
         self._pub.publish(self._cloud(depth, msg))
 
-    def _cloud(self, depth, msg):
+    def _cloud(self, depth, msg, layers=()):
         k = self._info.k
-        points = depth_to_points(depth, k[0], k[4], k[2], k[5],
-                                 int(self.get_parameter('stride').value))
-        points = points[points[:, 2] <= float(self.get_parameter('max_range').value)]
+        stride = int(self.get_parameter('stride').value)
+        max_range = float(self.get_parameter('max_range').value)
+        # Fill only behind surface points that are themselves in range.
+        surface = np.where(depth <= max_range, depth, np.nan)
+        points = np.vstack([depth_to_points(d, k[0], k[4], k[2], k[5], stride)
+                            for d in (surface, *(np.where(np.isfinite(surface), layer, np.nan)
+                                                 for layer in layers))])
         return points_to_cloud(points, msg.header.frame_id, msg.header.stamp)
 
 

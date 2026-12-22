@@ -176,3 +176,42 @@ def thick_wood(wood: np.ndarray, depth: np.ndarray, fx: float, min_half_width_m:
     else:
         widths = half_width_m(wood, depth, fx)
     return wood & (widths >= min_half_width_m)
+
+
+def wood_chord_m(wood: np.ndarray, depth: np.ndarray, fx: float, scale: float = 1.0) -> np.ndarray:
+    """Per wood pixel, how deep a round branch reaches behind the seen surface (m).
+
+    A pixel e metres in from the mask edge of a branch w metres in half-width sees
+    the branch at w - e off its axis, where the cross-section is
+    2 * sqrt(w^2 - (w - e)^2) deep: 2w on the axis, nothing at the edge.
+    """
+    import cv2
+
+    wood = wood & np.isfinite(depth)
+    h, w = wood.shape
+    if scale < 1.0:
+        size = (max(1, round(w * scale)), max(1, round(h * scale)))
+        small = cv2.resize(wood.astype(np.uint8), size, interpolation=cv2.INTER_NEAREST) > 0
+        small_depth = cv2.resize(np.where(wood, depth, np.nan).astype(np.float32), size,
+                                 interpolation=cv2.INTER_NEAREST)
+        chord = wood_chord_m(small, small_depth, fx * scale)
+        return np.where(wood, cv2.resize(chord, (w, h), interpolation=cv2.INTER_NEAREST), 0)
+    half = half_width_m(wood, depth, fx)
+    dist = cv2.distanceTransform(wood.astype(np.uint8), cv2.DIST_L2, 5)
+    with np.errstate(invalid='ignore'):
+        edge = np.where(wood, np.minimum(dist * depth / fx, half), 0)
+    chord = 2.0 * np.sqrt(np.clip(half ** 2 - (half - edge) ** 2, 0.0, None))
+    return np.where(wood, chord, 0).astype(np.float32)
+
+
+def filled_depths(depth: np.ndarray, chord: np.ndarray, step: float, limit: float):
+    """Depth images step, 2 step, ... behind the surface, each kept where the
+    branch reaches that deep (chord), up to limit."""
+    layers = []
+    for k in range(1, int(limit / step + 1e-9) + 1):
+        offset = k * step
+        reach = chord >= offset
+        if not reach.any():
+            break
+        layers.append(np.where(reach, depth + offset, np.nan))
+    return layers

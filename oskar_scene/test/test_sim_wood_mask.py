@@ -37,3 +37,26 @@ def test_thick_wood_keeps_branches_by_metric_width():
     assert not thick_wood(wood, depth, 1000.0, 0.0)[60, 20]
     half = thick_wood(wood, np.ones_like(depth), 1000.0, 0.005, scale=0.5)
     assert half[50, 20] and not half[50, 62]
+
+
+def test_wood_chord_is_deepest_on_the_branch_axis():
+    from oskar_scene.filters import wood_chord_m
+    wood = np.zeros((100, 100), bool)
+    wood[10:90, 10:50] = True   # 40 px wide: ~20 mm half-width at 1 m, fx 1000
+    depth = np.ones(wood.shape, np.float32)
+    chord = wood_chord_m(wood, depth, 1000.0)
+    assert 0.035 <= chord[50, 30] <= 0.042
+    assert chord[50, 11] < 0.02 < chord[50, 15] < chord[50, 20] < chord[50, 30]
+    assert chord[5, 5] == 0
+    assert abs(wood_chord_m(wood, depth, 1000.0, scale=0.5)[50, 30] - chord[50, 30]) < 0.005
+
+
+def test_filled_depths_stop_where_the_branch_ends():
+    from oskar_scene.filters import filled_depths
+    depth = np.array([[1.0, 1.0, np.nan]])
+    chord = np.array([[0.05, 0.01, 0.0]])
+    layers = filled_depths(depth, chord, 0.02, 0.10)
+    assert len(layers) == 2
+    np.testing.assert_allclose(layers[0][0, :2], [1.02, np.nan])
+    np.testing.assert_allclose(layers[1][0, 0], 1.04)
+    assert len(filled_depths(depth, chord, 0.02, 0.03)) == 1
