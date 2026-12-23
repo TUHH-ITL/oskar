@@ -428,6 +428,9 @@ class LocalSceneNode(Node):
         with self._live_lock:
             if self._scanning:
                 self._live_future = self._apply_octomap(merged, wait=False) or None
+                if self._live_future is not None:
+                    self._applied_pub.publish(points_to_cloud(
+                        merged, self._octomap_frame(), cloud.header.stamp))
 
     def _fall_back(self, target, error, response):
         """Republish the last scene built for the same tree; fail if there is none."""
