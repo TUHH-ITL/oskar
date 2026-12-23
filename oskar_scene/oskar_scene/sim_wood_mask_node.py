@@ -41,8 +41,8 @@ class SimWoodMaskNode(Node):
         self.declare_parameter('instance_topic', '/wrist_cam/left/instance_segmentation')
         self.declare_parameter('label_topic', '/wrist_cam/left/instance_labels')
         self.declare_parameter('mask_topic', '/wrist_cam/left/wood_mask')
-        # The orchard's colliders: only these hold the arm back.
-        self.declare_parameter('wood_patterns', ['tree_trunk', 'tree_branches_thick'])
+        # The orchard's colliders (trellis posts and wires too): only these hold the arm back.
+        self.declare_parameter('wood_patterns', ['tree_trunk', 'tree_branches_thick', '/Post_', '/Wire_'])
         self._patterns = list(self.get_parameter('wood_patterns').value)
         self._bridge = CvBridge()
         self._ids = None
