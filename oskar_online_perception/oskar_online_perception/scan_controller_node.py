@@ -430,13 +430,16 @@ class ScanControllerNode(Node):
         if result is None or result.valid:
             return
         world = ContactInformation.WORLD_OBJECT
-        hits = sorted({f"{c.contact_body_1}/{c.contact_body_2}" for c in result.contacts
-                       if world in (c.body_type_1, c.body_type_2)})
+        contacts = [c for c in result.contacts if world in (c.body_type_1, c.body_type_2)]
+        hits = sorted({f"{c.contact_body_1}/{c.contact_body_2}" for c in contacts})
         if not hits:
             return
+        where = "; ".join(
+            f"({c.position.x:.2f}, {c.position.y:.2f}, {c.position.z:.2f}) "
+            f"{c.header.frame_id} depth {c.depth:.3f}" for c in contacts[:5])
         self.get_logger().warn(
             f"tree {self.tree_id}: wood ahead at sweep step {index} of {len(self.trajectory)} "
-            f"({', '.join(hits)}); ending the scan at step {self.progress}")
+            f"({', '.join(hits)}) at {where}; ending the scan at step {self.progress}")
         self.scan_token += 1
         if self.goal_handle is not None:
             self.goal_handle.cancel_goal_async()
