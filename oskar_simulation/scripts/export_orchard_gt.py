@@ -49,7 +49,7 @@ def trunk_axis_xy(trunk_prim):
     z = pts[:, 2]
     cut = z.min() + TRUNK_BASE_FRACTION * (z.max() - z.min())
     base = pts[z <= cut]
-    spread = max(base[:, 0].ptp(), base[:, 1].ptp())
+    spread = max(np.ptp(base[:, 0]), np.ptp(base[:, 1]))
     if spread > MAX_TRUNK_DIAMETER_M:
         print(f"  WARNING: base slice spans {spread:.2f} m, wider than a trunk -- "
               f"branches are in the slice and the axis estimate is unreliable")
