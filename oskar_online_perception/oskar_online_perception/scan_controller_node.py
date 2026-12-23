@@ -130,6 +130,10 @@ class ScanControllerNode(Node):
         self.declare_parameter("lookahead_m", 0.15)
         self.declare_parameter("lookahead_samples", 6)
         self.declare_parameter("check_period_s", 0.5)
+        # Upper bound on backing out of a swing the look-ahead stopped.
+        self.declare_parameter("retract_s", 10.0)
+        # The sim arm holds a few hundredths of a radian short of a command.
+        self.declare_parameter("retract_tolerance_rad", 0.08)
 
         self.command_rate = self.get_parameter("command_rate_hz").value
         self.scan_speed = self.get_parameter("scan_speed_mps").value
@@ -166,6 +170,9 @@ class ScanControllerNode(Node):
         self.scan_token = 0
         self.goal_handle = None
         self.progress = 0
+        self.swing_from = None
+        self.retract_ticks = 0
+        self.retract_tree = None
         self.state_client = None
         service = self.get_parameter("collision_check_service").value
         if service:
@@ -196,7 +203,7 @@ class ScanControllerNode(Node):
         if self.joints is None:
             self.get_logger().warn("no joint state yet, ignoring scan request")
             return
-        if self.trajectory is not None:
+        if self.trajectory is not None or self.retract_ticks > 0:
             self.get_logger().warn(f"already scanning tree {self.tree_id}, ignoring request")
             return
 
@@ -219,6 +226,7 @@ class ScanControllerNode(Node):
             return
 
         self.trajectory = trajectory
+        self.swing_from = self.joints.copy()
         self.index = 0
         self.progress = 0
         self.scan_token += 1
@@ -444,11 +452,31 @@ class ScanControllerNode(Node):
         if self.goal_handle is not None:
             self.goal_handle.cancel_goal_async()
             self.goal_handle = None
-        self._publish_event(f"scan_finished {self.tree_id}")
+        if (self.progress == 0 and self.swing_from is not None
+                and self.command_mode == "joint_commands"):
+            # Stopped on the swing in: a padded arm halted there can sit in
+            # self-collision, which no planner starts from. Back out the way it came.
+            self.retract_ticks = int(self.get_parameter("retract_s").value * self.command_rate)
+            self.retract_tree = self.tree_id
+        else:
+            self._publish_event(f"scan_finished {self.tree_id}")
         self.trajectory = None
         self.tree_id = None
 
     def _tick(self):
+        if self.retract_ticks > 0:
+            self.retract_ticks -= 1
+            self._send(self.swing_from)
+            arrived = self.joints is not None and float(
+                np.max(np.abs(self.joints - self.swing_from))) < float(
+                    self.get_parameter("retract_tolerance_rad").value)
+            if arrived or self.retract_ticks == 0:
+                self.retract_ticks = 0
+                self.get_logger().info(f"tree {self.retract_tree}: back at the swing start"
+                                       if arrived else
+                                       f"tree {self.retract_tree}: swing start not reached")
+                self._publish_event(f"scan_finished {self.retract_tree}")
+            return
         if self.trajectory is None or self.command_mode != "joint_commands":
             return
         if self.hold_ticks > 0:

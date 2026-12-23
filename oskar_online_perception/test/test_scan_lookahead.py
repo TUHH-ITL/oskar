@@ -73,3 +73,24 @@ def test_lookahead_follows_the_arm_and_checks_the_stretch_ahead():
     finally:
         node.destroy_node()
         rclpy.shutdown()
+
+
+def test_stopped_on_the_swing_in_backs_out_before_finishing():
+    rclpy.init()
+    node = ScanControllerNode()
+    try:
+        events = _scanning(node)
+        sent = []
+        node._send = sent.append
+        node.swing_from = np.full(6, 0.5)
+        node.joints = np.full(6, 0.2)
+        node._on_checked(_result(('<octomap>', ContactInformation.WORLD_OBJECT)), 0, 5)
+        assert events == [] and node.trajectory is None
+        node._tick()
+        assert events == [] and np.allclose(sent[-1], 0.5)
+        node.joints = np.full(6, 0.47)
+        node._tick()
+        assert events == ['scan_finished 1'] and node.retract_ticks == 0
+    finally:
+        node.destroy_node()
+        rclpy.shutdown()
