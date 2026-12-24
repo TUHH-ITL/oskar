@@ -60,10 +60,11 @@ class LocalSceneNode(Node):
         # (fixed) frame, and add them to each later scene.
         self.declare_parameter('remember_tree_views', False)
         # Keep every incoming view (the tree scan's too) in memory_frame, within
-        # memory_radius of the camera, and add them to each scene.
+        # memory_radius of the camera, and add them to each scene. The radius must
+        # cover the whole tree: the wrist swings ~3 m away on long approaches.
         self.declare_parameter('remember_all_views', False)
         self.declare_parameter('memory_frame', 'map')
-        self.declare_parameter('memory_radius', 3.0)
+        self.declare_parameter('memory_radius', 8.0)
         # Keep a remembered voxel only once this many views saw wood there, and
         # only if at least memory_min_wood_ratio of the views that saw anything
         # there (seen_cloud_topic: the same views, unmasked) saw wood.
