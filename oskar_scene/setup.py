@@ -11,7 +11,7 @@ setup(
             ['resource/' + package_name]),
         ('share/' + package_name, ['package.xml']),
         ('share/' + package_name + '/config', ['config/scene.yaml']),
-        ('share/' + package_name + '/launch', ['launch/scene.launch.py']),
+        ('share/' + package_name + '/launch', ['launch/scene.launch.py', 'launch/obstacle_map.launch.py']),
     ],
     install_requires=['setuptools'],
     tests_require=['pytest'],
@@ -27,6 +27,7 @@ setup(
             'sim_wood_mask_node = oskar_scene.sim_wood_mask_node:main',
             'wood_mask_node = oskar_scene.wood_mask_node:main',
             'nvblox_scene_node = oskar_scene.nvblox_scene_node:main',
+            'masked_depth_node = oskar_scene.masked_depth_node:main',
         ],
     },
 )

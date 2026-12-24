@@ -30,6 +30,8 @@ class WoodMaskNode(Node):
         self.declare_parameter('depth_topic', '/wrist_cam/left/depth')
         self.declare_parameter('camera_info_topic', '/wrist_cam/left/camera_info')
         self.declare_parameter('mask_topic', '/wrist_cam/left/wood_mask')
+        # 0: as fast as the model runs. On the Orin the GPU budget sets it.
+        self.declare_parameter('max_rate_hz', 0.0)
         from oskar_detection import load_segmenter
 
         self._segmenter = load_segmenter(self.get_parameter('model').value)
@@ -42,6 +44,7 @@ class WoodMaskNode(Node):
         # drops whole pairs rather than one half of many.
         self._newest = None
         self._published = 0
+        self._last = None
         qos = QoSProfile(depth=5, reliability=ReliabilityPolicy.RELIABLE)
         self._pub = self.create_publisher(Image, self.get_parameter('mask_topic').value, qos)
         self.create_subscription(CameraInfo, self.get_parameter('camera_info_topic').value,
@@ -67,9 +70,15 @@ class WoodMaskNode(Node):
         self._newest = (match, msg) if is_depth else (msg, match)
 
     def _on_timer(self):
-        if self._newest is not None:
-            pair, self._newest = self._newest, None
-            self._publish(*pair)
+        if self._newest is None:
+            return
+        rate = float(self.get_parameter('max_rate_hz').value)
+        now = self.get_clock().now()
+        if rate > 0 and self._last is not None and (now - self._last).nanoseconds < 1e9 / rate:
+            return
+        pair, self._newest = self._newest, None
+        self._last = now
+        self._publish(*pair)
 
     def _log_rate(self):
         self.get_logger().info(f"{self._published} masks in the last 30 s")
