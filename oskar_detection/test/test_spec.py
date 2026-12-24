@@ -1,12 +1,18 @@
 import pytest
 
+import yaml
+
 from oskar_detection.detector import MODELS_DIR, load_spec, resolve_model
+from oskar_detection.segmenter import SEGMENTER_ARCHITECTURES, load_segmenter_spec
 
 
 def test_every_model_file_parses():
     files = sorted(MODELS_DIR.glob("*.yaml"))
     assert files
     for path in files:
+        if yaml.safe_load(path.read_text())["architecture"] in SEGMENTER_ARCHITECTURES:
+            assert load_segmenter_spec(path).class_label
+            continue
         spec = load_spec(path)
         assert spec.class_label
         assert spec.config.name.endswith(".yaml")

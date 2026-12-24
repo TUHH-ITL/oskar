@@ -8,6 +8,11 @@
 
 segment(image_bgr) returns an HxW float32 probability of class_label, at the
 input's size. The threshold, like the detectors' confidence, is the caller's.
+
+A file with `engine:` (a TensorRT plan whose output is a label map, argmax
+inside the graph) runs that instead, for the Orin; `classes:` lists the labels
+that count as class_label, and segment() returns 1.0 there, else 0.0. The frame
+is letterboxed into input_size, so the camera's aspect ratio may differ.
 """
 
 from dataclasses import dataclass
@@ -29,6 +34,8 @@ class SegmenterSpec:
     input_size: tuple
     mean: np.ndarray
     std: np.ndarray
+    engine: Path = None
+    classes: tuple = (1,)
 
 
 def load_segmenter_spec(name_or_path):
@@ -37,13 +44,17 @@ def load_segmenter_spec(name_or_path):
     architecture = str(data["architecture"]).lower()
     if architecture not in SEGMENTER_ARCHITECTURES:
         raise ValueError(f"{path}: architecture must be one of {SEGMENTER_ARCHITECTURES}")
-    weights = Path(data["weights"]).expanduser()
-    if not weights.is_absolute():
-        weights = path.parent / weights
+    def local(key):
+        if key not in data:
+            return None
+        value = Path(data[key]).expanduser()
+        return value if value.is_absolute() else path.parent / value
+
     norm = data["normalize"]
-    return SegmenterSpec(str(data["class_label"]), architecture, weights,
+    return SegmenterSpec(str(data["class_label"]), architecture, local("weights"),
                          tuple(int(v) for v in data["input_size"]),
-                         np.array(norm["mean"], np.float32), np.array(norm["std"], np.float32))
+                         np.array(norm["mean"], np.float32), np.array(norm["std"], np.float32),
+                         local("engine"), tuple(int(v) for v in data.get("classes", (1,))))
 
 
 class Segmenter:
@@ -71,11 +82,15 @@ class Segmenter:
 
 def load_segmenter(name_or_path, device="cuda"):
     """Load the segmentation model a model file describes."""
+    spec = load_segmenter_spec(name_or_path)
+    if spec.engine is not None:
+        from oskar_detection.trt_segmenter import TrtLabelSegmenter
+
+        return TrtLabelSegmenter(spec)
     import torch
     from transformers import SegformerForSemanticSegmentation
 
-    spec = load_segmenter_spec(name_or_path)
-    if not spec.weights.is_dir():
+    if spec.weights is None or not spec.weights.is_dir():
         raise FileNotFoundError(f"weights directory does not exist: {spec.weights}")
     device = device if torch.cuda.is_available() else "cpu"
     model = SegformerForSemanticSegmentation.from_pretrained(spec.weights).to(device).eval()
