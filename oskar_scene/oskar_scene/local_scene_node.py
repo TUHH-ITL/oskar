@@ -74,6 +74,9 @@ class LocalSceneNode(Node):
         # The platform's pose between stops is not accurate enough to place wood
         # seen at an earlier stop: forget it when a scan starts.
         self.declare_parameter('memory_per_stop', True)
+        # A map's occupied points (nvblox_scene_node), used in place of the
+        # remembered views; empty keeps the memory.
+        self.declare_parameter('map_cloud_topic', '')
         # While the tree is scanned, pass each view to MoveIt's octomap so the
         # sweep can be checked against the wood seen so far.
         self.declare_parameter('live_scan_scene', True)
@@ -137,6 +140,13 @@ class LocalSceneNode(Node):
         if seen_topic and self.get_parameter('remember_all_views').value:
             self.create_subscription(
                 PointCloud2, seen_topic, lambda cloud: self._stream(cloud, wood=False), 10,
+                callback_group=self._callbacks)
+        self._map = (None, np.zeros((0, 3)))  # frame, points
+        map_topic = str(self.get_parameter('map_cloud_topic').value)
+        if map_topic:
+            self.create_subscription(
+                PointCloud2, map_topic, self._on_map, QoSProfile(
+                    depth=1, durability=DurabilityPolicy.TRANSIENT_LOCAL),
                 callback_group=self._callbacks)
         self.create_subscription(
             ThinningCandidate, 'target', self._on_target, 10,
@@ -223,6 +233,14 @@ class LocalSceneNode(Node):
         self._wood_pub.publish(points_to_cloud(
             memory, memory_frame or frame, self.get_clock().now().to_msg()))
 
+    def _on_map(self, cloud):
+        points = cloud_to_points(cloud)
+        with self._lock:
+            self._map = (cloud.header.frame_id, points)
+
+    def _uses_map(self):
+        return bool(self.get_parameter('map_cloud_topic').value)
+
     def _on_known_objects(self, msg):
         frame = None
         centers = []
@@ -294,7 +312,9 @@ class LocalSceneNode(Node):
                 raise ValueError('arrival capture is incomplete')
             target_point = self._target_point(target)
             transformed_views = [self._filter_view(cloud, target_point, target) for cloud in views]
-            if (self.get_parameter('remember_tree_views').value
+            if self._uses_map():
+                transformed_views.insert(0, self._recalled_view(views[-1], target_point, target))
+            elif (self.get_parameter('remember_tree_views').value
                     or self.get_parameter('remember_all_views').value):
                 # Earlier views go first so the current ones ray-trace over them.
                 transformed_views.insert(0, self._recalled_view(views[-1], target_point, target))
@@ -513,10 +533,13 @@ class LocalSceneNode(Node):
     def _recalled_view(self, cloud, target_point, target):
         """Remembered points, as if seen from the cloud's camera."""
         with self._lock:
-            if self._streamed:
-                self._flush_streamed(str(self.get_parameter('memory_frame').value))
-            tree, frame, memory = self._memory
-        if self.get_parameter('remember_all_views').value:
+            if self._uses_map():
+                tree, (frame, memory) = None, self._map
+            else:
+                if self._streamed:
+                    self._flush_streamed(str(self.get_parameter('memory_frame').value))
+                tree, frame, memory = self._memory
+        if self._uses_map() or self.get_parameter('remember_all_views').value:
             tree = target.tree_id
             frame = frame or str(self.get_parameter('memory_frame').value)
             if frame != target.pose.header.frame_id:

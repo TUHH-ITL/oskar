@@ -346,6 +346,28 @@ def test_streamed_views_are_recalled_for_any_tree_and_pruned_by_radius():
         rclpy.shutdown()
 
 
+def test_a_map_cloud_replaces_the_memory_for_any_tree():
+    rclpy.init()
+    node = LocalSceneNode()
+    try:
+        node.set_parameters([rclpy.parameter.Parameter('map_cloud_topic', value='/scene/map_cloud')])
+        _static(node, 'odom', 'base_link', 0.4)
+        _static(node, 'base_link', 'fixture_sensor', 0.0)
+        stamp = Time(sec=42)
+        node._on_map(points_to_cloud([[1.0, 0.0, 0.0]], 'odom', stamp))
+        # Views streamed to the memory are not what a map scene recalls.
+        node._stream(points_to_cloud([[0.0, 0.5, 0.0]], 'fixture_sensor', stamp))
+        target = ThinningCandidate(tree_id=9, diameter=0.01)
+        target.pose.header.frame_id = 'odom'
+        cloud = points_to_cloud(np.empty((0, 3)), 'fixture_sensor', stamp)
+        points, frame, _ = node._recalled_view(cloud, np.zeros(3), target)
+        np.testing.assert_allclose(points, [[0.6, 0.0, 0.0]], atol=1e-9)
+        assert frame == 'fixture_sensor'
+    finally:
+        node.destroy_node()
+        rclpy.shutdown()
+
+
 def test_remembered_wood_needs_repeat_views_and_a_wood_share():
     rclpy.init()
     node = LocalSceneNode()

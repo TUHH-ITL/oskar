@@ -26,6 +26,7 @@ setup(
             'depth_cloud_node = oskar_scene.depth_cloud_node:main',
             'sim_wood_mask_node = oskar_scene.sim_wood_mask_node:main',
             'wood_mask_node = oskar_scene.wood_mask_node:main',
+            'nvblox_scene_node = oskar_scene.nvblox_scene_node:main',
         ],
     },
 )
