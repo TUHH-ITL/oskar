@@ -6,13 +6,14 @@ tensorrt and numpy.
 
 import ctypes
 import ctypes.util
+from pathlib import Path
 
 import numpy as np
 
 H2D, D2H = 1, 2
 
 
-def letterbox(image, size):
+def letterbox(image, size, pad=0, interpolation=None):
     """Scale image to fit size (w, h) and pad it; returns it and the content box (x, y, w, h)."""
     import cv2
 
@@ -20,8 +21,9 @@ def letterbox(image, size):
     scale = min(size[0] / w, size[1] / h)
     cw, ch = round(w * scale), round(h * scale)
     x, y = (size[0] - cw) // 2, (size[1] - ch) // 2
-    out = np.zeros((size[1], size[0], 3), image.dtype)
-    out[y:y + ch, x:x + cw] = cv2.resize(image, (cw, ch), interpolation=cv2.INTER_AREA)
+    out = np.full((size[1], size[0], 3), pad, image.dtype)
+    out[y:y + ch, x:x + cw] = image if (cw, ch) == (w, h) else cv2.resize(
+        image, (cw, ch), interpolation=cv2.INTER_AREA if interpolation is None else interpolation)
     return out, (x, y, cw, ch)
 
 
@@ -46,21 +48,21 @@ def _cudart():
     raise OSError("libcudart not found")
 
 
-class TrtLabelSegmenter:
-    def __init__(self, spec):
+class TrtEngine:
+    """A TensorRT plan with one host and one device buffer per IO tensor."""
+
+    def __init__(self, path):
         import tensorrt as trt
 
-        self.spec = spec
-        self.class_label = spec.class_label
         self._cuda = _cudart()
         logger = trt.Logger(trt.Logger.WARNING)
-        self._engine = trt.Runtime(logger).deserialize_cuda_engine(spec.engine.read_bytes())
+        self._engine = trt.Runtime(logger).deserialize_cuda_engine(Path(path).read_bytes())
         if self._engine is None:
-            raise RuntimeError(f"cannot load TensorRT engine {spec.engine}")
+            raise RuntimeError(f"cannot load TensorRT engine {path}")
         self._context = self._engine.create_execution_context()
         self._stream = ctypes.c_void_p()
         self._check(self._cuda.cudaStreamCreate(ctypes.byref(self._stream)))
-        self._host, self._device = {}, {}
+        self.inputs, self.outputs, self._device = {}, {}, {}
         for i in range(self._engine.num_io_tensors):
             name = self._engine.get_tensor_name(i)
             shape = tuple(self._engine.get_tensor_shape(name))
@@ -69,11 +71,9 @@ class TrtLabelSegmenter:
             pointer = ctypes.c_void_p()
             self._check(self._cuda.cudaMalloc(ctypes.byref(pointer), ctypes.c_size_t(host.nbytes)))
             self._context.set_tensor_address(name, pointer.value)
-            self._host[name], self._device[name] = host, pointer
-            if self._engine.get_tensor_mode(name) == trt.TensorIOMode.INPUT:
-                self._input = name
-            else:
-                self._output = name
+            self._device[name] = pointer
+            is_input = self._engine.get_tensor_mode(name) == trt.TensorIOMode.INPUT
+            (self.inputs if is_input else self.outputs)[name] = host
 
     @staticmethod
     def _check(code):
@@ -84,6 +84,25 @@ class TrtLabelSegmenter:
         self._check(self._cuda.cudaMemcpyAsync(dst, src, ctypes.c_size_t(nbytes),
                                                ctypes.c_int(kind), self._stream))
 
+    def run(self):
+        """Runs on what is in the input buffers; the output buffers hold the result."""
+        for name, host in self.inputs.items():
+            self._copy(self._device[name], host.ctypes.data_as(ctypes.c_void_p), host.nbytes, H2D)
+        if not self._context.execute_async_v3(self._stream.value):
+            raise RuntimeError("TensorRT inference failed")
+        for name, host in self.outputs.items():
+            self._copy(host.ctypes.data_as(ctypes.c_void_p), self._device[name], host.nbytes, D2H)
+        self._check(self._cuda.cudaStreamSynchronize(self._stream))
+        return self.outputs
+
+
+class TrtLabelSegmenter:
+    def __init__(self, spec):
+        self.spec = spec
+        self.class_label = spec.class_label
+        self._engine = TrtEngine(spec.engine)
+        (self._input,), (self._output,) = self._engine.inputs, self._engine.outputs
+
     def labels(self, image_bgr):
         """The engine's label map, at the image's size."""
         import cv2
@@ -91,16 +110,9 @@ class TrtLabelSegmenter:
         padded, box = letterbox(image_bgr, self.spec.input_size)
         x = (cv2.cvtColor(padded, cv2.COLOR_BGR2RGB).astype(np.float32) / 255.0
              - self.spec.mean) / self.spec.std
-        host_in, host_out = self._host[self._input], self._host[self._output]
-        host_in[...] = x.transpose(2, 0, 1)[None]
-        self._copy(self._device[self._input], host_in.ctypes.data_as(ctypes.c_void_p),
-                   host_in.nbytes, H2D)
-        if not self._context.execute_async_v3(self._stream.value):
-            raise RuntimeError("TensorRT inference failed")
-        self._copy(host_out.ctypes.data_as(ctypes.c_void_p), self._device[self._output],
-                   host_out.nbytes, D2H)
-        self._check(self._cuda.cudaStreamSynchronize(self._stream))
-        return unletterbox(host_out.reshape(host_out.shape[-2:]), self.spec.input_size, box,
+        self._engine.inputs[self._input][...] = x.transpose(2, 0, 1)[None]
+        out = self._engine.run()[self._output]
+        return unletterbox(out.reshape(out.shape[-2:]), self.spec.input_size, box,
                            image_bgr.shape[:2])
 
     def segment(self, image_bgr):

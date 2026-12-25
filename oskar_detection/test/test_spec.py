@@ -15,7 +15,10 @@ def test_every_model_file_parses():
             continue
         spec = load_spec(path)
         assert spec.class_label
-        assert spec.config.name.endswith(".yaml")
+        if spec.architecture == "yolo_seg":
+            assert spec.engine.name.endswith(".plan") and len(spec.input_size) == 2
+        else:
+            assert spec.config.name.endswith(".yaml")
 
 
 def test_bare_name_resolves_and_maskrcnn_config_defaults_next_to_weights():

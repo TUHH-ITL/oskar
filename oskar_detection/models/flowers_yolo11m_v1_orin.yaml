@@ -1,0 +1,7 @@
+# YOLO11m-seg flower model by synthetic_flowers (flower_yolo11m_v1, 2026-12-25):
+# mix4 synthetic pretrain, fine-tuned on all 15 real frames. TensorRT FP16 plan
+# built on the Orin from flower_yolo11m_v1_fp16.onnx; 38 ms GPU there.
+class_label: flower
+architecture: yolo_seg
+engine: ~/oskar_models/flower_yolo11m_v1_1920x1216_fp16.plan
+input_size: [1920, 1216]

@@ -12,6 +12,13 @@ A model file (models/*.yaml) names what the model detects and how to load it:
     min_size_test: 1440             # optional: override the config's test resize,
     max_size_test: 2560             #   for a camera whose objects are smaller than in training
 
+For the Orin, architecture yolo_seg runs a TensorRT plan of an Ultralytics
+YOLO-seg graph without NMS instead (no PyTorch, no Detectron2):
+
+    architecture: yolo_seg
+    engine: ~/oskar_models/....plan
+    input_size: [1920, 1216]        # width, height; the frame is letterboxed into it
+
 The confidence threshold is not in the file. It is an operating point of the
 pipeline using the model, tuned against that pipeline's output, so the caller
 passes it.
@@ -24,7 +31,7 @@ from pathlib import Path
 import numpy as np
 import yaml
 
-ARCHITECTURES = ("maskdino", "mask2former", "maskrcnn")
+ARCHITECTURES = ("maskdino", "mask2former", "maskrcnn", "yolo_seg")
 MODELS_DIR = Path(__file__).resolve().parent.parent / "models"
 
 
@@ -37,6 +44,8 @@ class ModelSpec:
     source_roots: dict = field(default_factory=dict)
     min_size_test: int = None
     max_size_test: int = None
+    engine: Path = None
+    input_size: tuple = None
 
 
 def resolve_model(name_or_path):
@@ -59,6 +68,10 @@ def load_spec(name_or_path):
     architecture = str(data["architecture"]).lower()
     if architecture not in ARCHITECTURES:
         raise ValueError(f"{path}: architecture must be one of {ARCHITECTURES}")
+    if architecture == "yolo_seg":
+        return ModelSpec(str(data["class_label"]), architecture, None, None,
+                         engine=Path(data["engine"]).expanduser(),
+                         input_size=tuple(int(v) for v in data["input_size"]))
     weights = Path(data["weights"]).expanduser()
     config = (Path(data["config"]).expanduser() if data.get("config")
               else weights.parent / "detectron2_config.yaml")
@@ -103,10 +116,15 @@ class Detector:
 def load_detector(name_or_path, confidence_threshold, device="cuda", max_detections=None,
                   use_amp=True):
     """Load the model a model file describes."""
+    spec = load_spec(name_or_path)
+    if spec.architecture == "yolo_seg":
+        from oskar_detection.trt_yolo_seg import TrtYoloSegDetector
+
+        return TrtYoloSegDetector(spec, confidence_threshold, max_detections)
+
     from detectron2.config import get_cfg
     from detectron2.engine import DefaultPredictor
 
-    spec = load_spec(name_or_path)
     if not spec.weights.is_file():
         raise FileNotFoundError(f"weights do not exist: {spec.weights}")
 
