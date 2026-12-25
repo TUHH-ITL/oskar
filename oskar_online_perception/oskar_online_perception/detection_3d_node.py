@@ -39,6 +39,19 @@ from std_msgs.msg import String
 from oskar_msgs.msg import Detection3D, Detections3D
 
 
+def mask_window(mask, box, margin):
+    """Row and column slices holding the mask: its box plus margin, or the mask's extent."""
+    h, w = mask.shape
+    x0, y0, x1, y1 = box
+    if x1 <= x0 or y1 <= y0:
+        rows, cols = np.flatnonzero(mask.any(1)), np.flatnonzero(mask.any(0))
+        if not len(rows):
+            return slice(0, 0), slice(0, 0)
+        x0, x1, y0, y1 = cols[0], cols[-1] + 1, rows[0], rows[-1] + 1
+    return (slice(max(int(y0) - margin, 0), min(int(np.ceil(y1)) + margin, h)),
+            slice(max(int(x0) - margin, 0), min(int(np.ceil(x1)) + margin, w)))
+
+
 class Detection3DNode(Node):
     def __init__(self):
         super().__init__("detection_3d_node")
@@ -283,10 +296,21 @@ class Detection3DNode(Node):
         return eroded if eroded.sum() >= self.min_mask_pixels else mask
 
     def _pixels_from_model(self, image_msg):
-        """Pixel coordinates per detected object, from the model."""
+        """Pixel coordinates per detected object, from the model.
+
+        Each mask is eroded and read inside its box, widened by the erosion
+        radius; full-frame passes per flower cost tens of ms with many in view.
+        """
         rgb = self.bridge.imgmsg_to_cv2(image_msg, desired_encoding="bgr8")
-        masks, scores, _ = self.model.detect(rgb)
-        pixels = [np.nonzero(self._erode(mask.astype(np.uint8))) for mask in masks]
+        masks, scores, boxes = self.model.detect(rgb)
+        pixels = []
+        for mask, box in zip(masks, boxes):
+            rows, cols = mask_window(mask, box, self.erosion_radius + 1)
+            if rows.stop <= rows.start or cols.stop <= cols.start:
+                pixels.append((np.zeros(0, int), np.zeros(0, int)))
+                continue
+            r, c = np.nonzero(self._erode(mask[rows, cols].astype(np.uint8)))
+            pixels.append((r + rows.start, c + cols.start))
         return pixels, scores, rgb.shape[:2]
 
     def _labels_callback(self, msg):
