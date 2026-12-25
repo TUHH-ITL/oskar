@@ -1,0 +1,7 @@
+# YOLO11m-seg fruitlet model by synthetic_flowers (fruitlet_yolo11m_v0, 2026-12-25):
+# COCO pretrain, fine-tuned on real FEM fruitlets (FEM test segm AP 61.3).
+# Interim; untested on ZED frames. TensorRT FP16 plan built on the Orin; 38 ms GPU.
+class_label: fruitlet
+architecture: yolo_seg
+engine: ~/oskar_models/fruitlet_yolo11m_v0_1920x1216_fp16.plan
+input_size: [1920, 1216]
