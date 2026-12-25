@@ -86,6 +86,9 @@ class Detection3DNode(Node):
         self.declare_parameter("min_depth_m", 0.15)
         self.declare_parameter("max_depth_m", 3.0)
         self.declare_parameter("report_interval_s", 5.0)
+        # Frames per second of image time the model runs on; 0 runs every frame.
+        # On the Orin the GPU is shared with the obstacle map.
+        self.declare_parameter("max_rate_hz", 0.0)
         # A guard on the oracle: far more ids than flowers in view means the
         # background id was misread and the frame is noise, not detections.
         self.declare_parameter("max_instances", 2000)
@@ -120,6 +123,7 @@ class Detection3DNode(Node):
         model = self.get_parameter("model").value
         self.bridge = CvBridge()
         self.camera_info = None
+        self._last_stamp = None
         if model == "oracle":
             self.detector = "oracle"
             self.model = None
@@ -208,11 +212,16 @@ class Detection3DNode(Node):
         if self.camera_info is None:
             return
         started = time.perf_counter()
+        stamp = rclpy.time.Time.from_msg(source_msg.header.stamp).nanoseconds
+        rate = self.get_parameter("max_rate_hz").value
+        if rate > 0 and self._last_stamp is not None and stamp - self._last_stamp < 1e9 / rate:
+            return
 
         transform = self._lookup_transform(source_msg.header.stamp)
         if transform is None:
             self.dropped_no_tf += 1
             return
+        self._last_stamp = stamp
 
         depth = self.bridge.imgmsg_to_cv2(depth_msg, desired_encoding="passthrough")
         pixels, scores, shape = (self._pixels_from_model(source_msg)
