@@ -1,0 +1,8 @@
+# YOLO11m-seg fruitlet model by synthetic_flowers (fruitlet_yolo11m_v1, 2026-12-27):
+# COCO -> FEM-matched synthetic renders -> real FEM fruitlets (FEM test segm AP 62.4).
+# Blossom false positives 0.8 per ZED frame at conf>=0.5 (v0 3.8).
+# TensorRT FP16 plan built on the Orin; 38 ms GPU, 62 ms detect().
+class_label: fruitlet
+architecture: yolo_seg
+engine: ~/oskar_models/fruitlet_yolo11m_v1_1920x1216_fp16.plan
+input_size: [1920, 1216]
