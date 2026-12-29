@@ -21,12 +21,14 @@ def generate_launch_description():
         DeclareLaunchArgument('camera_info_topic', default_value='/zed/zed_node/depth/camera_info'),
         DeclareLaunchArgument('map_frame', default_value='odom'),
         DeclareLaunchArgument('center_frame', default_value='base_link'),
-        DeclareLaunchArgument('mask_rate_hz', default_value='2.0'),
+        DeclareLaunchArgument('mask_rate_hz', default_value='5.0'),
+        DeclareLaunchArgument('map_rate_hz', default_value='4.0'),
+        DeclareLaunchArgument('mask_model', default_value='obstacle_segformer_960_orin'),
         Node(
             package='oskar_scene', executable='wood_mask_node', name='obstacle_mask_node',
             output='screen',
             parameters=[{
-                'model': 'obstacle_segformer_orin',
+                'model': arg('mask_model'),
                 'min_half_width_m': 0.0,  # wires are thinner than any wood filter
                 'max_rate_hz': arg('mask_rate_hz'),
                 'image_topic': image, 'depth_topic': depth, 'camera_info_topic': info,
@@ -51,5 +53,6 @@ def generate_launch_description():
         Node(
             package='oskar_scene', executable='nvblox_scene_node', name='nvblox_scene_node',
             output='screen',
-            parameters=[{'map_frame': arg('map_frame'), 'center_frame': arg('center_frame')}]),
+            parameters=[{'map_frame': arg('map_frame'), 'center_frame': arg('center_frame'),
+                         'rate_hz': arg('map_rate_hz')}]),
     ])
