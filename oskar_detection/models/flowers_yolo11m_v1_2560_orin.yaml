@@ -1,0 +1,8 @@
+# flower_yolo11m_v1 run on the ZED frame upscaled to 2560x1632, so that flowers
+# have about the pixel size v1 was trained at. Same weights as
+# flowers_yolo11m_v1_orin; TensorRT FP16 plan built on the Orin from
+# flower_yolo11m_v1_2560x1632_fp16.onnx. 66 ms GPU, 118 ms detect() there (1920: 38 / 68).
+class_label: flower
+architecture: yolo_seg
+engine: ~/oskar_models/flower_yolo11m_v1_2560x1632_fp16.plan
+input_size: [2560, 1632]
