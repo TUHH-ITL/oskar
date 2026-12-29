@@ -107,8 +107,11 @@ class TrtLabelSegmenter:
         """The engine's label map, at the image's size."""
         import cv2
 
-        padded, box = letterbox(image_bgr, self.spec.input_size)
-        x = (cv2.cvtColor(padded, cv2.COLOR_BGR2RGB).astype(np.float32) / 255.0
+        # Stretched, not letterboxed, as in training; padding cost 0.04-0.14 wire IoU at 960x608.
+        size = tuple(self.spec.input_size)
+        resized = cv2.resize(image_bgr, size, interpolation=cv2.INTER_AREA)
+        box = (0, 0, *size)
+        x = (cv2.cvtColor(resized, cv2.COLOR_BGR2RGB).astype(np.float32) / 255.0
              - self.spec.mean) / self.spec.std
         self._engine.inputs[self._input][...] = x.transpose(2, 0, 1)[None]
         out = self._engine.run()[self._output]

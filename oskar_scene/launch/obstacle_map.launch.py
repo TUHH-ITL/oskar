@@ -23,7 +23,7 @@ def generate_launch_description():
         DeclareLaunchArgument('center_frame', default_value='base_link'),
         DeclareLaunchArgument('mask_rate_hz', default_value='5.0'),
         DeclareLaunchArgument('map_rate_hz', default_value='4.0'),
-        DeclareLaunchArgument('mask_model', default_value='obstacle_segformer_960_orin'),
+        DeclareLaunchArgument('mask_model', default_value='obstacle_segformer_v2_960_orin'),
         Node(
             package='oskar_scene', executable='wood_mask_node', name='obstacle_mask_node',
             output='screen',

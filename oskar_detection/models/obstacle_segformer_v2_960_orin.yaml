@@ -1,0 +1,13 @@
+# SegFormer-B2 obstacle segmenter v2 by synthetic_flowers (2026-12-29), trained at 960x608,
+# as a TensorRT FP16 plan built on the Orin from obstacle_segformer_b2_v2_960/*_fp16.onnx.
+# Labels 0 background, 1 wood, 2 post, 3 wire; pipes and ties are background.
+# Real ZED X test (5 frames, plan on the Orin): IoU wood 0.77, post 0.88, wire 0.81,
+# wire recall 0.90 (v1 at 960x608: 0.88); 36 ms GPU on the Orin.
+class_label: obstacle
+architecture: segformer
+engine: ~/oskar_models/obstacle_segformer_b2_v2_960x608_fp16.plan
+classes: [1, 2, 3]
+input_size: [960, 608]
+normalize:
+  mean: [0.485, 0.456, 0.406]
+  std: [0.229, 0.224, 0.225]
